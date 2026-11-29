@@ -22,6 +22,9 @@ from .config import Config
 SYSTEM_PROMPT = "You are a professional SEO content writer."
 # Subscription quota used up: retrying on the same account cannot succeed until the window resets.
 # Same rule as claude-dispatch/account-pool.sh pool_pane_usage_limited ("You've hit your 5-hour limit").
+# Browser-skill error codes that switch the channel off at once (no point retrying in this run)
+STOP_CODES = {"usage_limit": "account usage limit reached", "login": "logged out, needs manual login",
+              "captcha": "captcha / rate-limit page, needs manual check"}
 USAGE_LIMIT_RE = re.compile(r"hit your (?:[^ ]+ )?limit|usage limit reached", re.I)
 # Login no longer valid on this account (seen: "Failed to authenticate: OAuth session expired and could
 # not be refreshed", "Not logged in · Please run /login"). Same rule as claude-dispatch/claude-p.sh AUTH_FAIL_RE.
@@ -419,8 +422,10 @@ class LLMClient:
         if result.get("error") or not answer.strip():
             print(f"  ❌ {ch.title} error for {label}: {str(result.get('error'))[:200]} (log {log_file})")
             # The account's quota is used up: more questions in this run would all fail the same way
-            if result.get("code") == "usage_limit" and not ch.disabled:
-                ch.disabled = "account usage limit reached"
+            # Quota used up / logged out / captcha page: every later question in this run would fail the same way
+            reason = STOP_CODES.get(result.get("code"))
+            if reason and not ch.disabled:
+                ch.disabled = reason
                 print(f"  ⛔ {ch.title} off for the rest of this run ({ch.disabled})")
             return None
         return strip_leading_h1(answer)
@@ -606,4 +611,4 @@ class LLMClient:
             print(f"  🌐 {ch.title}: {ch.ok} ok, {ch.handed_on} handed on"
                   + (f" | off: {ch.disabled}" if ch.disabled else ""))
         if self.usage_limit_error:
-            print(f"  ⛔ Stopped early: no usable Claude account ({self.usage_limit_error[:200]})")
+            print(f"  ⛔ Stopped early: no usable Claude account, subscription usage limit ({self.usage_limit_error[:200]})")

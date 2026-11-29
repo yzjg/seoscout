@@ -36,6 +36,10 @@ SCHEMA = json.dumps({
                        "synonyms": {"type": "array", "items": {"type": "string"}}}}}}})
 
 
+class NoClaudeAccountError(RuntimeError):
+    """claude-p.sh exit 4: no usable account; the caller stops cleanly and waits for the quota to reset."""
+
+
 def _clean(s: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w\s']", " ", s.lower())).strip()
 
@@ -123,6 +127,8 @@ def _ask_claude(topic, entries, pool, raw_dir, template_path):
         r = subprocess.run(["bash", CLAUDE_P_SH, "--model", "claude-sonnet-5-5", "--effort", "medium",
                             "--raw-dir", raw_dir, "--json-schema", SCHEMA],
                            input=prompt, capture_output=True, text=True, timeout=3600)
+        if r.returncode == 4:  # claude-p.sh: every account in the pool is rate-limited / logged out
+            raise NoClaudeAccountError(f"claude -p 同义词判断：账号池没有可用账号：{r.stderr[-300:]}")
         if r.returncode != 0:
             raise RuntimeError(f"claude -p 同义词判断失败（exit={r.returncode}，已内部重试）：{r.stderr[-500:]}")
         try:

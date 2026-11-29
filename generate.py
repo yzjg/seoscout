@@ -17,7 +17,7 @@ from .core.config import Config
 from .core.llm_client import LLMClient, mdx_shape_error, body_word_count
 from .core.mdx import escape_mdx_body, strip_preamble
 from .core.utils import load_json, save_json, ensure_dir, source_problem
-from .core.variants import build_variants, variants_block
+from .core.variants import NoClaudeAccountError, build_variants, variants_block
 
 # Extra tries for a draft that fails the checks (too short, no structure): 3 attempts in total
 REPAIR_ROUNDS = 2
@@ -140,10 +140,15 @@ async def run_generate(
         topic = load_json(keywords_file).get('topic_name', '')
     except (OSError, ValueError, AttributeError):
         topic = ''
-    variants = build_variants(
-        meta_dir, keyword_entries, topic or os.path.basename(meta_dir),
-        raw_dir=f"{Config.OUT_DIR}/cache/variants-claude-p",
-        template_path=str(Path(__file__).parent / "templates" / "keyword-variants.md"))
+    try:
+        variants = build_variants(
+            meta_dir, keyword_entries, topic or os.path.basename(meta_dir),
+            raw_dir=f"{Config.OUT_DIR}/cache/variants-claude-p",
+            template_path=str(Path(__file__).parent / "templates" / "keyword-variants.md"))
+    except NoClaudeAccountError as e:
+        # Marker text matched by code_before run-all.sh (Claude 订阅额度用完 → rerun after reset)
+        print(f"  ⛔ Stopped early: no usable Claude account, subscription usage limit ({str(e)[:300]})")
+        return False
 
     if test:
         keyword_entries = keyword_entries[:2]
