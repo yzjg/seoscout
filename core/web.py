@@ -15,6 +15,8 @@ from .config import Config
 from .models import WebItem
 from .utils import is_blocked_domain, load_cache, save_cache, get_url_hash, source_problem
 from .cleaner import ContentCleaner
+from . import source_stats
+from .source_stats import Timer
 
 
 class TokenBucket:
@@ -134,18 +136,24 @@ async def _ask_gemini(prompt: str, extract: str, max_wait: int, log_file, rnd: i
     except Exception:
         return None, "输出不是 JSON"
     if result.get("error"):
+        if result.get("code") in ("usage_limit", "login", "captcha"):
+            return None, f"{USAGE_LIMIT}[{result['code']}] " + str(result["error"])[:160]
         return None, str(result["error"])[:200]
     return result, ""
 
 
+USAGE_LIMIT = "本轮停用: "  # _ask_gemini 失败原因的前缀（额度用完 / 未登录 / 人机验证）：本次运行后面的搜索/读取都不再问 Gemini
+
 # Gemini 说自己打不开链接时，后面常跟一段凭记忆编的"大纲"——这种不能当资料
 GEMINI_REFUSAL_RE = re.compile(
-    r"无法(直接)?(访问|打开|浏览|抓取|获取|读取)|不能(直接)?(访问|打开|浏览)|没有办法(访问|打开)|"
+    r"CANNOT_ACCESS|无法(直接)?(访问|打开|浏览|抓取|获取|读取)|不能(直接)?(访问|打开|浏览)|没有办法(访问|打开)|"
     r"can(no|')t (directly )?(access|browse|open)|unable to (access|browse|open)", re.I)
 
 
 class Web:
     """Web 搜索和提取（支持并行）"""
+
+    _gemini_off = ""  # Gemini 额度用完的原因；非空后本进程的搜索/读取直接走 Serper / Fandom API / Jina
 
     def __init__(self):
         self.config = Config
@@ -173,8 +181,10 @@ class Web:
             print(f"   先用 Gemini 网页端搜索（CDP {self.config.GEMINI_WEB_CDP_PORT}），失败再用 Serper")
 
         # 并行搜索（带并发控制）
+        t_batch = Timer()
         tasks = [self._search_single(kw, semaphore, topic_name) for kw in keywords]
         results = await asyncio.gather(*tasks, return_exceptions=True)
+        source_stats.summarize("web_search", t_batch.s, len(keywords))
 
         # 构建结果字典
         result_dict = {}
@@ -208,6 +218,7 @@ class Web:
             # 添加小延迟避免触发速率限制
             await asyncio.sleep(0.3)
 
+            t = Timer()
             try:
                 # 调用 Serper API
                 url = "https://google.serper.dev/search"
@@ -252,9 +263,13 @@ class Web:
                         selected=True
                     ))
 
+                source_stats.record("web_search", "serper", keyword, bool(items), t.s, links=len(items),
+                                    reason="" if items else "Serper 没有可用结果")
+                print(f"  🔎 Serper 搜索 {keyword}: {len(items)} 条链接（{t.s:.1f}s）")
                 return items
 
             except Exception as e:
+                source_stats.record("web_search", "serper", keyword, False, t.s, reason=str(e)[:200])
                 raise Exception(f"搜索失败: {e}")
 
     async def _search_gemini(self, keyword: str) -> List[WebItem]:
@@ -266,11 +281,18 @@ class Web:
         prompt = _template("web-search-gemini.md").replace("{keyword}", keyword)
         log_file = _gemini_log("gemini-search", keyword)
         reason = ""
+        t = None
         async with self._gemini_sem:
+            t = Timer()  # 从拿到并发名额开始计时，不算排队
             for rnd in range(1, 3):
+                if Web._gemini_off:
+                    reason = Web._gemini_off
+                    break
                 result, reason = await _ask_gemini(prompt, "links", cfg.GEMINI_SEARCH_MAX_WAIT, log_file, rnd)
                 if result is None:
-                    if reason.startswith("启动失败"):
+                    if reason.startswith(USAGE_LIMIT):
+                        self._disable_gemini(reason)
+                    if reason.startswith(("启动失败", USAGE_LIMIT)):
                         break
                     continue
                 items, seen = [], set()
@@ -287,25 +309,35 @@ class Web:
                                          snippet="", selected=True))
                 items = items[:cfg.GEMINI_SEARCH_MAX_LINKS]
                 if len(items) >= cfg.GEMINI_SEARCH_MIN_LINKS:
-                    print(f"  🌐 Gemini 搜索 {keyword}: {len(items)} 条链接")
+                    source_stats.record("web_search", "gemini", keyword, True, t.s, links=len(items), rounds=rnd)
+                    print(f"  🌐 Gemini 搜索 {keyword}: {len(items)} 条链接（{t.s:.1f}s）")
                     return items
                 reason = f"只拿到 {len(items)} 条可用链接"
-        print(f"  ↩️  Gemini 搜索失败（{reason}），改用 Serper: {keyword} (log {log_file})")
+        source_stats.record("web_search", "gemini", keyword, False, t.s, reason=reason[:200])
+        print(f"  ↩️  Gemini 搜索失败（{reason}，{t.s:.1f}s），改用 Serper: {keyword} (log {log_file})")
         return []
 
     async def _read_gemini(self, item: WebItem) -> str:
-        """Gemini 网页端读链接：提示词 "{链接}将这链接内容转换成markdown格式输出出来的"，取回答里的 markdown 代码块
-        （extract=code，没代码块时 query.py 换新 tab 重试）。代码块前的话里出现"无法访问"之类 = 拒答 + 编造，整轮重问；
+        """Gemini 网页端读链接：提示词 templates/web-read-gemini.md（要求调用浏览工具、整页放进一个 markdown 代码块、
+        打不开只回 CANNOT_ACCESS），取回答里的代码块（extract=code；没代码块或只回 CANNOT_ACCESS 时 query.py 换新 tab
+        重试）。代码块前的话里出现"无法访问"之类 = 拒答 + 编造，整轮重问；额度用完则本次运行停用 Gemini；
         两轮都不行返回 ""，交给原来的 Fandom API / Jina。"""
         cfg = self.config
         prompt = _template("web-read-gemini.md").replace("{url}", item.url)
         log_file = _gemini_log("gemini-read", item.url.split("://", 1)[-1])
         reason = ""
+        t = None
         async with self._gemini_sem:
+            t = Timer()
             for rnd in range(1, 3):
+                if Web._gemini_off:
+                    reason = Web._gemini_off
+                    break
                 result, reason = await _ask_gemini(prompt, "code", cfg.GEMINI_READ_MAX_WAIT, log_file, rnd)
                 if result is None:
-                    if reason.startswith("启动失败"):
+                    if reason.startswith(USAGE_LIMIT):
+                        self._disable_gemini(reason)
+                    if reason.startswith(("启动失败", USAGE_LIMIT)):
                         break
                     continue
                 md = (result.get("answer") or "").strip()
@@ -317,10 +349,21 @@ class Web:
                 if len(md) < cfg.GEMINI_READ_MIN_CHARS:
                     reason = f"内容过短 {len(md)} 字符"
                     continue
-                print(f"  🌐 Gemini 读取 {len(md)} 字符: {item.url[:80]}")
+                if source_problem(md):  # 调用方会丢掉它改用 Fandom API / Jina（行为不变），这里只记成失败
+                    source_stats.record("web_read", "gemini", item.url, False, t.s, reason=f"内容不可用（{source_problem(md)}）")
+                    return md
+                source_stats.record("web_read", "gemini", item.url, True, t.s, chars=len(md), rounds=rnd)
+                print(f"  🌐 Gemini 读取 {len(md)} 字符（{t.s:.1f}s）: {item.url[:80]}")
                 return md
-        print(f"  ↩️  Gemini 读取失败（{reason}），改用 Fandom API / Jina: {item.url[:80]}")
+        source_stats.record("web_read", "gemini", item.url, False, t.s, reason=reason[:200])
+        print(f"  ↩️  Gemini 读取失败（{reason}，{t.s:.1f}s），改用 Fandom API / Jina: {item.url[:80]}")
         return ""
+
+    @staticmethod
+    def _disable_gemini(reason: str):
+        if not Web._gemini_off:
+            Web._gemini_off = reason
+            print(f"  ⛔ Gemini {reason[:120]}；本次运行后面的搜索/读取都改用 Serper / Fandom API / Jina")
 
     @staticmethod
     def _title_from_url(url: str) -> str:
@@ -368,12 +411,14 @@ class Web:
         rate_limiter = TokenBucket(self.config.JINA_RPM)
 
         # 并行提取
+        t_batch = Timer()
         tasks = [self._extract_single(item, semaphore, rate_limiter) for item in items]
         results = await asyncio.gather(*tasks, return_exceptions=True)
 
         # 统计成功和失败
         success_count = sum(1 for _, content in results if content and not isinstance(content, Exception))
         print(f"  ✓ 成功: {success_count}/{len(items)}")
+        source_stats.summarize("web_read", t_batch.s, len(items))
 
         return results
 
@@ -394,6 +439,8 @@ class Web:
             cache_data = load_cache(url_hash, "web", title=item.title)
             if cache_data and cache_data.get("content") and not source_problem(cache_data["content"]):
                 print(f"  💾 缓存命中: {item.title[:50]}...")
+                source_stats.record("web_read", "cache", item.url, True, 0, chars=len(cache_data["content"]),
+                                    cached_from=cache_data.get("extractor") or "jina/fandom-api（旧缓存未记）")
                 return (item, cache_data["content"])
             content = await self._read_gemini(item)
             if content and not source_problem(content):
@@ -409,9 +456,18 @@ class Web:
             cache_data = load_cache(url_hash, "web", title=item.title)
             if cache_data and cache_data.get("content") and not source_problem(cache_data["content"]):
                 print(f"  💾 缓存命中: {item.title[:50]}...")
+                source_stats.record("web_read", "cache", item.url, True, 0, chars=len(cache_data["content"]),
+                                    cached_from=cache_data.get("extractor") or "jina/fandom-api（旧缓存未记）")
                 return (item, cache_data["content"])
 
-            # 2. 缓存未命中，提取内容（带重试）
+            # 2. 缓存未命中，提取内容（带重试）；耗时含限速等待和重试
+            src = "fandom-api" if fandom_api_url(item.url) else "jina"
+            t = Timer()
+
+            def fail(reason):
+                source_stats.record("web_read", src, item.url, False, t.s, reason=reason[:200])
+                return (item, "")
+
             for attempt in range(self.config.WEB_EXTRACT_RETRIES):
                 # 速率限制
                 await rate_limiter.acquire()
@@ -437,14 +493,14 @@ class Web:
                                 if attempt < self.config.WEB_EXTRACT_RETRIES - 1:
                                     await asyncio.sleep(2 ** attempt)  # 指数退避：2s, 4s, 8s
                                     continue
-                                print(f"    ⚠️ {source} HTTP {response.status}: {item.url[:80]}")
-                                return (item, "")
+                                print(f"    ⚠️ {source} HTTP {response.status}（{t.s:.1f}s）: {item.url[:80]}")
+                                return fail(f"HTTP {response.status}")
 
                             if fandom_url:
                                 data = await response.json(content_type=None)
                                 if "error" in data:
                                     print(f"    ⚠️ Fandom API 错误 {data['error'].get('code')}: {item.url[:80]}")
-                                    return (item, "")
+                                    return fail(f"Fandom API 错误 {data['error'].get('code')}")
                                 html = data.get("parse", {}).get("text", "")
                                 content = fandom_html_to_text(html)
                                 if len(content.strip()) < 500:
@@ -468,8 +524,8 @@ class Web:
                                 if attempt < self.config.WEB_EXTRACT_RETRIES - 1:
                                     await asyncio.sleep(2 ** attempt)
                                     continue
-                                print(f"    ⚠️ {source} {problem}: {item.url[:80]}")
-                                return (item, "")
+                                print(f"    ⚠️ {source} {problem}（{t.s:.1f}s）: {item.url[:80]}")
+                                return fail(str(problem))
 
                             # 清理内容（移除导航链接、广告等）
                             cleaned_content = self.cleaner.clean(content)
@@ -480,17 +536,21 @@ class Web:
                                 "url": item.url,
                                 "domain": item.domain,
                                 "content": cleaned_content,  # 保存清理后的内容
-                                "source_type": "web"
+                                "source_type": "web",
+                                "extractor": src
                             }, title=item.title)
 
+                            source_stats.record("web_read", src, item.url, True, t.s, chars=len(cleaned_content),
+                                                attempts=attempt + 1)
+                            print(f"  📄 {source} 读取 {len(cleaned_content)} 字符（{t.s:.1f}s）: {item.url[:80]}")
                             return (item, cleaned_content)
 
                 except Exception as e:
                     if attempt == self.config.WEB_EXTRACT_RETRIES - 1:
                         # 最后一次重试失败，返回空内容
                         print(f"    ⚠️ {source} 提取失败 {type(e).__name__}: {str(e)[:120]} — {item.url[:80]}")
-                        return (item, "")
+                        return fail(f"{type(e).__name__}: {str(e)[:120]}")
                     await asyncio.sleep(2 ** attempt)  # 指数退避
 
-            return (item, "")
+            return fail("重试用完")
 

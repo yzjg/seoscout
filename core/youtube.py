@@ -16,6 +16,8 @@ import requests
 from .config import Config
 from .models import YouTubeItem
 from .utils import format_duration, load_cache, save_cache
+from . import source_stats
+from .source_stats import Timer
 
 
 class YouTube:
@@ -369,8 +371,10 @@ class YouTube:
         semaphore = asyncio.Semaphore(self.config.YOUTUBE_EXTRACT_WORKERS)
 
         # 并行提取
+        t_batch = Timer()
         tasks = [self._extract_single(item, semaphore) for item in items]
         results = await asyncio.gather(*tasks, return_exceptions=True)
+        source_stats.summarize("yt_transcript", t_batch.s, len(items))
 
         # 统计成功和失败
         success_count = sum(1 for _, content in results if content and not isinstance(content, Exception))
@@ -410,10 +414,17 @@ class YouTube:
             cache_data = load_cache(item.video_id, "youtube", title=item.title)
             if cache_data and cache_data.get("content"):
                 print(f"  💾 缓存命中: {item.title[:50]}...")
+                source_stats.record("yt_transcript", "cache", item.video_id, True, 0, chars=len(cache_data["content"]),
+                                    cached_from=cache_data.get("transcript_source") or "youtube-transcript-api")
                 return (item, cache_data["content"])
 
-            # 2. 缓存未命中，优先用 Gemini 网页转写
+            # 2. 缓存未命中，优先用 Gemini 网页转写（耗时含等锁：同一个 Chrome 串行转写）
+            t = Timer()
             content = await self._gemini_transcript(item)
+            if self.config.GEMINI_TRANSCRIPT:
+                source_stats.record("yt_transcript", "gemini", item.video_id, bool(content), t.s,
+                                    chars=len(content) if content else None,
+                                    reason="" if content else getattr(item, "_gemini_reason", "Gemini 失败"))
             if content:
                 save_cache(item.video_id, "youtube", {
                     "title": item.title,
@@ -426,6 +437,7 @@ class YouTube:
                 return (item, content)
 
             # 3. Gemini 失败，回退 youtube_transcript_api
+            t = Timer()
             for attempt in range(self.config.YOUTUBE_RETRIES):
                 try:
                     # 在线程池中运行同步代码
@@ -443,8 +455,13 @@ class YouTube:
                             "url": item.url,
                             "video_id": item.video_id,
                             "content": content,
-                            "source_type": "youtube"
+                            "source_type": "youtube",
+                            "transcript_source": "youtube-transcript-api"
                         }, title=item.title)
+                        print(f"    ✓ {item.video_id}: 字幕接口 {len(content)} 字（{t.s:.1f}s）")
+                    source_stats.record("yt_transcript", "youtube-transcript-api", item.video_id, bool(content), t.s,
+                                        chars=len(content) if content else None,
+                                        reason="" if content else "字幕接口没拿到字幕")
 
                     return (item, content)
 
@@ -452,6 +469,8 @@ class YouTube:
                     if attempt == self.config.YOUTUBE_RETRIES - 1:
                         # 最后一次重试失败，记录并返回空内容
                         print(f"    ✗ {item.video_id}: 重试{self.config.YOUTUBE_RETRIES}次后失败")
+                        source_stats.record("yt_transcript", "youtube-transcript-api", item.video_id, False, t.s,
+                                            reason=f"{type(e).__name__}: {str(e)[:120]}")
                         return (item, "")
                     await asyncio.sleep(2 ** attempt)
 
@@ -504,15 +523,18 @@ class YouTube:
                 proc.kill()
                 await proc.wait()
                 print(f"    ⚠️ {item.video_id}: Gemini 超时（{self.config.GEMINI_TIMEOUT}s），改用原字幕接口")
+                item._gemini_reason = f"超时 {self.config.GEMINI_TIMEOUT}s"
                 return ""
 
         try:
             result = json.loads(stdout.decode().strip().splitlines()[-1])
         except Exception:
             print(f"    ⚠️ {item.video_id}: Gemini 输出无法解析，改用原字幕接口")
+            item._gemini_reason = "输出无法解析"
             return ""
         if result.get("error") or not result.get("answer"):
             print(f"    ⚠️ {item.video_id}: Gemini 失败（{str(result.get('error'))[:80]}），改用原字幕接口")
+            item._gemini_reason = str(result.get("error"))[:200]
             return ""
 
         lines = [re.sub(r"^\[[\d:]+\]\s*", "", line).strip() for line in result["answer"].splitlines()]
