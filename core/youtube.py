@@ -18,6 +18,7 @@ from .models import YouTubeItem
 from .utils import format_duration, load_cache, save_cache
 from . import source_stats
 from .source_stats import Timer
+from .free_proxy import pool as free_proxy_pool, TimeoutSession
 
 
 class YouTube:
@@ -27,6 +28,7 @@ class YouTube:
 
     def __init__(self):
         self.config = Config
+        self._via = {}  # video_id -> 字幕接口这次走的代理（写进来源统计）
 
     async def search_batch(self, keywords: List[str], topic_name: str = '') -> Dict[str, List[YouTubeItem]]:
         """
@@ -438,6 +440,7 @@ class YouTube:
 
             # 3. Gemini 失败，回退 youtube_transcript_api
             t = Timer()
+            self._via.pop(item.video_id, None)
             for attempt in range(self.config.YOUTUBE_RETRIES):
                 try:
                     # 在线程池中运行同步代码
@@ -461,7 +464,8 @@ class YouTube:
                         print(f"    ✓ {item.video_id}: 字幕接口 {len(content)} 字（{t.s:.1f}s）")
                     source_stats.record("yt_transcript", "youtube-transcript-api", item.video_id, bool(content), t.s,
                                         chars=len(content) if content else None,
-                                        reason="" if content else "字幕接口没拿到字幕")
+                                        reason="" if content else "字幕接口没拿到字幕",
+                                        via=self._via.get(item.video_id, "直连"))
 
                     return (item, content)
 
@@ -542,6 +546,47 @@ class YouTube:
         print(f"    ✓ {item.video_id}: Gemini 转写 {result.get('segments')} 段，{len(content)} 字")
         return content
 
+    # 视频本身的问题：换代理也没用，直接放弃
+    NO_RETRY_ERRORS = ("TranscriptsDisabled", "NoTranscriptFound", "VideoUnavailable", "InvalidVideoId",
+                       "AgeRestricted", "VideoUnplayable", "NotTranslatable")
+
+    @staticmethod
+    def _fetch_text(api, video_id):
+        try:
+            fetched = api.fetch(video_id, languages=['zh-Hans', 'zh', 'en'])
+        except Exception as e:
+            if type(e).__name__ != "NoTranscriptFound":
+                raise
+            fetched = api.fetch(video_id)
+        return " ".join(snippet.text for snippet in fetched)
+
+    def _get_transcript_free_proxy(self, video_id: str):
+        """用免费代理池抓字幕。拿到返回文本；视频本身没字幕返回 ""；代理全失败返回 None（调用方再直连）。"""
+        import time
+        for i in range(self.config.FREE_PROXY_TRIES):
+            proxy = free_proxy_pool.get()
+            if not proxy:
+                print(f"    ⚠️ {video_id}: 免费代理池为空，改直连")
+                return None
+            t0 = time.monotonic()
+            try:
+                session = TimeoutSession(self.config.FREE_PROXY_TIMEOUT)
+                session.proxies.update({"http": proxy, "https": proxy})
+                text = self._fetch_text(YouTubeTranscriptApi(http_client=session), video_id)
+                self._via[video_id] = f"free-proxy {proxy.split('://')[-1]}"
+                print(f"    🧦 {video_id}: 免费代理 {proxy.split('://')[-1]} 拿到字幕（第 {i+1} 个代理，{time.monotonic()-t0:.1f}s）")
+                return text
+            except Exception as e:
+                name = type(e).__name__
+                if name in self.NO_RETRY_ERRORS:
+                    print(f"    ⚠️ {video_id}: {name}（视频本身没字幕，不再换代理）")
+                    self._via[video_id] = f"free-proxy {proxy.split('://')[-1]}"
+                    return ""
+                free_proxy_pool.bad(proxy)
+                print(f"    🔄 {video_id}: 免费代理 {proxy.split('://')[-1]} 失败 {name}（{time.monotonic()-t0:.1f}s），换下一个 ({i+1}/{self.config.FREE_PROXY_TRIES})")
+        print(f"    ⚠️ {video_id}: {self.config.FREE_PROXY_TRIES} 个免费代理都失败，改直连")
+        return None
+
     def _get_transcript(self, video_id: str) -> str:
         """
         获取字幕（同步方法，带 IP 轮换重试）
@@ -556,6 +601,12 @@ class YouTube:
 
         use_proxy = self.config.use_proxy_for_stage("extract") and self.config.get_proxy_url_for_stage("extract")
         max_retries = self.config.YOUTUBE_RETRIES
+
+        # 没配隧道代理、配了免费代理列表：先轮流用免费代理，都失败再按原来的方式直连
+        if not use_proxy and free_proxy_pool.enabled():
+            content = self._get_transcript_free_proxy(video_id)
+            if content is not None:
+                return content
 
         for attempt in range(max_retries):
             try:

@@ -49,6 +49,7 @@ class Config:
 
     USE_PROXY_FOR_SEARCH = ""
     USE_PROXY_FOR_EXTRACT = ""
+    FREE_PROXY_LIST_URL = ""  # 免费代理列表 URL，只给 youtube_transcript_api 用
 
     # ============================================================
     # YouTube configuration
@@ -276,6 +277,14 @@ class Config:
         cls.YOUTUBE_SEARCH_WORKERS = int(os.getenv("YOUTUBE_SEARCH_WORKERS", "10"))
         cls.YOUTUBE_EXTRACT_WORKERS = int(os.getenv("YOUTUBE_TRANSCRIPT_WORKERS", "15"))
         cls.YOUTUBE_RETRIES = int(os.getenv("YOUTUBE_TRANSCRIPT_RETRIES", "3"))
+        # 免费代理池（只给 youtube_transcript_api 用；空 = 不用）
+        cls.FREE_PROXY_LIST_URL = os.getenv("FREE_PROXY_LIST_URL", "").strip()
+        cls.FREE_PROXY_KEEP = int(os.getenv("FREE_PROXY_KEEP", "100"))          # 测通后留几个
+        cls.FREE_PROXY_TEST_MAX = int(os.getenv("FREE_PROXY_TEST_MAX", "2000"))  # 每次加载最多测几个
+        cls.FREE_PROXY_TEST_TIMEOUT = int(os.getenv("FREE_PROXY_TEST_TIMEOUT", "6"))
+        cls.FREE_PROXY_TIMEOUT = int(os.getenv("FREE_PROXY_TIMEOUT", "20"))     # 抓字幕时每个请求的超时
+        cls.FREE_PROXY_TRIES = int(os.getenv("FREE_PROXY_TRIES", "5"))          # 每个视频最多换几个代理，都失败再直连
+        cls.FREE_PROXY_RELOADS = int(os.getenv("FREE_PROXY_RELOADS", "3"))      # 池子空了最多重新下载几次
         cls.YOUTUBE_TIMEOUT = int(os.getenv("YOUTUBE_SEARCH_TIMEOUT", "180"))
 
         cls.GEMINI_TRANSCRIPT = os.getenv("GEMINI_TRANSCRIPT", "true").lower() == "true"
