@@ -25,10 +25,13 @@ class YouTube:
     """YouTube 搜索和提取（支持并行）"""
 
     _gemini_lock = None
+    _gemini_fails = 0  # Gemini 转写连续失败次数（成功清零），到 GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS 就设 _gemini_off
+    _gemini_off = ""   # 非空后本进程剩下的视频不再问 Gemini，直接走字幕接口
 
     def __init__(self):
         self.config = Config
         self._via = {}  # video_id -> 字幕接口这次走的代理（写进来源统计）
+        self._captions = {}  # video_id -> 查字幕结果（关键词重试时不重复查）
 
     async def search_batch(self, keywords: List[str], topic_name: str = '') -> Dict[str, List[YouTubeItem]]:
         """
@@ -66,6 +69,9 @@ class YouTube:
                         # 按主题名过滤
                         if topic_name:
                             filtered = self._filter_by_topic(filtered, topic_name)
+
+                        # 查字幕：没字幕的换下一个有字幕的
+                        filtered = await self._keep_captioned(keyword, filtered)
 
                         # 转换为 YouTubeItem
                         items = [self._to_item(v) for v in filtered]
@@ -125,6 +131,8 @@ class YouTube:
                     # 按主题名过滤
                     if topic_name:
                         filtered = self._filter_by_topic(filtered, topic_name)
+
+                    filtered = await self._keep_captioned(keyword, filtered)
 
                     # 转换为 YouTubeItem
                     items = [self._to_item(v) for v in filtered]
@@ -423,7 +431,8 @@ class YouTube:
             # 2. 缓存未命中，优先用 Gemini 网页转写（耗时含等锁：同一个 Chrome 串行转写）
             t = Timer()
             content = await self._gemini_transcript(item)
-            if self.config.GEMINI_TRANSCRIPT:
+            skipped = not content and getattr(item, "_gemini_reason", None) == YouTube._gemini_off != ""
+            if self.config.GEMINI_TRANSCRIPT and not skipped:  # 熔断后跳过的不算一次 Gemini 尝试
                 source_stats.record("yt_transcript", "gemini", item.video_id, bool(content), t.s,
                                     chars=len(content) if content else None,
                                     reason="" if content else getattr(item, "_gemini_reason", "Gemini 失败"))
@@ -492,6 +501,9 @@ class YouTube:
         """
         if not self.config.GEMINI_TRANSCRIPT:
             return ""
+        if YouTube._gemini_off:
+            item._gemini_reason = YouTube._gemini_off
+            return ""
         script = self.config.GEMINI_QUERY_SCRIPT
         if not os.path.exists(script):
             print(f"    ⚠️ Gemini 脚本不存在: {script}，改用原字幕接口")
@@ -511,6 +523,9 @@ class YouTube:
             payload["duration_seconds"] = int(item.duration_seconds)
 
         async with YouTube._gemini_lock:
+            if YouTube._gemini_off:  # 排队期间已熔断
+                item._gemini_reason = YouTube._gemini_off
+                return ""
             print(f"  🤖 Gemini 转写: {item.title[:50]}...")
             proc = await asyncio.create_subprocess_exec(
                 self.config.GEMINI_PYTHON, script,
@@ -528,6 +543,7 @@ class YouTube:
                 await proc.wait()
                 print(f"    ⚠️ {item.video_id}: Gemini 超时（{self.config.GEMINI_TIMEOUT}s），改用原字幕接口")
                 item._gemini_reason = f"超时 {self.config.GEMINI_TIMEOUT}s"
+                self._gemini_failed()
                 return ""
 
         try:
@@ -535,16 +551,30 @@ class YouTube:
         except Exception:
             print(f"    ⚠️ {item.video_id}: Gemini 输出无法解析，改用原字幕接口")
             item._gemini_reason = "输出无法解析"
+            self._gemini_failed()
             return ""
         if result.get("error") or not result.get("answer"):
             print(f"    ⚠️ {item.video_id}: Gemini 失败（{str(result.get('error'))[:80]}），改用原字幕接口")
             item._gemini_reason = str(result.get("error"))[:200]
+            # 额度用完 / 未登录 / 人机验证 / 账号受限：重试没用，立即停用
+            self._gemini_failed(stop=result.get("code") in ("usage_limit", "login", "captcha", "restricted"))
             return ""
+        YouTube._gemini_fails = 0
 
         lines = [re.sub(r"^\[[\d:]+\]\s*", "", line).strip() for line in result["answer"].splitlines()]
         content = "\n".join(line for line in lines if line)
         print(f"    ✓ {item.video_id}: Gemini 转写 {result.get('segments')} 段，{len(content)} 字")
         return content
+
+    def _gemini_failed(self, stop: bool = False):
+        """记一次 Gemini 转写失败；账号类问题或连续失败到上限就本轮停用 Gemini 转写。"""
+        YouTube._gemini_fails += 1
+        limit = self.config.GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS
+        if YouTube._gemini_off or not (stop or YouTube._gemini_fails >= limit):
+            return
+        YouTube._gemini_off = "本轮停用: " + ("Gemini 账号不可用（额度/登录/验证/受限）" if stop
+                                             else f"Gemini 转写连续失败 {YouTube._gemini_fails} 次")
+        print(f"  ⛔ {YouTube._gemini_off}；剩下的视频都直接用字幕接口")
 
     # 视频本身的问题：换代理也没用，直接放弃
     NO_RETRY_ERRORS = ("TranscriptsDisabled", "NoTranscriptFound", "VideoUnavailable", "InvalidVideoId",
@@ -560,8 +590,9 @@ class YouTube:
             fetched = api.fetch(video_id)
         return " ".join(snippet.text for snippet in fetched)
 
-    def _get_transcript_free_proxy(self, video_id: str):
-        """用免费代理池抓字幕。拿到返回文本；视频本身没字幕返回 ""；代理全失败返回 None（调用方再直连）。"""
+    def _via_free_proxy(self, video_id: str, op, what="拿到字幕"):
+        """轮流用免费代理执行 op(api)。成功返回结果；视频本身没字幕返回 ""；代理全失败返回 None（调用方再直连）。
+        代理失败一次就踢出池子。"""
         import time
         for i in range(self.config.FREE_PROXY_TRIES):
             proxy = free_proxy_pool.get()
@@ -569,23 +600,76 @@ class YouTube:
                 print(f"    ⚠️ {video_id}: 免费代理池为空，改直连")
                 return None
             t0 = time.monotonic()
+            hp = proxy.split('://')[-1]
             try:
                 session = TimeoutSession(self.config.FREE_PROXY_TIMEOUT)
                 session.proxies.update({"http": proxy, "https": proxy})
-                text = self._fetch_text(YouTubeTranscriptApi(http_client=session), video_id)
-                self._via[video_id] = f"free-proxy {proxy.split('://')[-1]}"
-                print(f"    🧦 {video_id}: 免费代理 {proxy.split('://')[-1]} 拿到字幕（第 {i+1} 个代理，{time.monotonic()-t0:.1f}s）")
-                return text
+                result = op(YouTubeTranscriptApi(http_client=session))
+                self._via[video_id] = f"free-proxy {hp}"
+                print(f"    🧦 {video_id}: 免费代理 {hp} {what}（第 {i+1} 个代理，{time.monotonic()-t0:.1f}s）")
+                return result
             except Exception as e:
                 name = type(e).__name__
                 if name in self.NO_RETRY_ERRORS:
                     print(f"    ⚠️ {video_id}: {name}（视频本身没字幕，不再换代理）")
-                    self._via[video_id] = f"free-proxy {proxy.split('://')[-1]}"
+                    self._via[video_id] = f"free-proxy {hp}"
                     return ""
                 free_proxy_pool.bad(proxy)
-                print(f"    🔄 {video_id}: 免费代理 {proxy.split('://')[-1]} 失败 {name}（{time.monotonic()-t0:.1f}s），换下一个 ({i+1}/{self.config.FREE_PROXY_TRIES})")
+                print(f"    🔄 {video_id}: 免费代理 {hp} 失败 {name}（{time.monotonic()-t0:.1f}s），踢掉换下一个 ({i+1}/{self.config.FREE_PROXY_TRIES})")
         print(f"    ⚠️ {video_id}: {self.config.FREE_PROXY_TRIES} 个免费代理都失败，改直连")
         return None
+
+    def _get_transcript_free_proxy(self, video_id: str):
+        return self._via_free_proxy(video_id, lambda api: self._fetch_text(api, video_id))
+
+    def _has_captions(self, video_id: str):
+        """查视频有没有字幕（只列字幕轨，不下载）：True 有 / False 没有 / None 查不出来（网络问题，按有处理）。
+        先轮流试免费代理，再直连。"""
+        def op(api):
+            return "yes" if list(api.list(video_id)) else ""
+        use_tunnel = self.config.use_proxy_for_stage("extract") and self.config.get_proxy_url_for_stage("extract")
+        if not use_tunnel and free_proxy_pool.enabled():
+            r = self._via_free_proxy(video_id, op, what="查到字幕")
+            if r is not None:
+                return bool(r)
+        try:
+            if use_tunnel:
+                session = requests.Session()
+                session.proxies.update({"http": use_tunnel, "https": use_tunnel})
+                return bool(op(YouTubeTranscriptApi(http_client=session)))
+            return bool(op(YouTubeTranscriptApi()))
+        except Exception as e:
+            if type(e).__name__ in self.NO_RETRY_ERRORS:
+                return False
+            print(f"    ⚠️ {video_id}: 直连查字幕失败 {type(e).__name__}，先当作有字幕")
+            return None
+
+    async def _keep_captioned(self, keyword: str, videos: List[Dict]) -> List[Dict]:
+        """按顺序查字幕，没字幕的跳过、换下一个，凑够 YOUTUBE_MAX_RESULTS 个就停。"""
+        if not self.config.YOUTUBE_REQUIRE_CAPTIONS or not videos:
+            return videos
+        want = max(self.config.YOUTUBE_MAX_RESULTS, self.config.YOUTUBE_EXTRACT_TOP_K)
+        loop = asyncio.get_event_loop()
+        kept, dropped = [], []
+        for v in videos:
+            if len(kept) >= want:
+                break
+            vid = v.get('video_id', '')
+            if vid not in self._captions:
+                cache = load_cache(vid, "youtube", title=v.get('title', ''))
+                self._captions[vid] = True if cache and cache.get("content") else await loop.run_in_executor(
+                    None, self._has_captions, vid)
+            ok = self._captions[vid]
+            if ok is False:
+                dropped.append(v)
+                print(f"    🚫 没字幕，换下一个: \"{v.get('title', '')[:60]}\" ({v.get('video_id')})")
+            else:
+                kept.append(v)
+        if dropped:
+            self._log_filtered(keyword, dropped, source="youtube_no_captions")
+        if not kept:
+            print(f"    ⚠️ {keyword}: {len(videos)} 个候选视频都没字幕")
+        return kept
 
     def _get_transcript(self, video_id: str) -> str:
         """

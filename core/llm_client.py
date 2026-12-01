@@ -24,7 +24,8 @@ SYSTEM_PROMPT = "You are a professional SEO content writer."
 # Same rule as claude-dispatch/account-pool.sh pool_pane_usage_limited ("You've hit your 5-hour limit").
 # Browser-skill error codes that switch the channel off at once (no point retrying in this run)
 STOP_CODES = {"usage_limit": "account usage limit reached", "login": "logged out, needs manual login",
-              "captcha": "captcha / rate-limit page, needs manual check"}
+              "captcha": "captcha / rate-limit page, needs manual check",
+              "restricted": "account restricted (myaccount.google.com), needs manual check"}
 USAGE_LIMIT_RE = re.compile(r"hit your (?:[^ ]+ )?limit|usage limit reached", re.I)
 # Login no longer valid on this account (seen: "Failed to authenticate: OAuth session expired and could
 # not be refreshed", "Not logged in · Please run /login"). Same rule as claude-dispatch/claude-p.sh AUTH_FAIL_RE.

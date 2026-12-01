@@ -50,6 +50,10 @@ class Config:
     USE_PROXY_FOR_SEARCH = ""
     USE_PROXY_FOR_EXTRACT = ""
     FREE_PROXY_LIST_URL = ""  # 免费代理列表 URL，只给 youtube_transcript_api 用
+    FREE_PROXY_ENABLED = False      # 没配 FREE_PROXY_LIST_URL 时也可用内置来源开启
+    FREE_PROXY_EXTRA_SOURCES = ""   # 逗号分隔的额外代理列表 URL（一行一个代理）
+    FREE_PROXY_LOAD_BUDGET = 180    # 每次加载测活最多花几秒
+    YOUTUBE_REQUIRE_CAPTIONS = True  # 搜索阶段先查字幕，没字幕的视频换下一个
 
     # ============================================================
     # YouTube configuration
@@ -74,6 +78,8 @@ class Config:
     GEMINI_PYTHON = sys.executable
     GEMINI_ATTEMPTS = 2
     GEMINI_TIMEOUT = 900
+    GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS = 3  # 字幕转写连续失败这么多次就本轮停用 Gemini，后面的视频直接走字幕接口
+    GEMINI_SEARCH_MAX_CONSEC_FAILS = 3      # 网页搜索 Gemini 连续失败这么多次就本轮停用 Gemini 搜索，后面的关键词直接走 Serper
     # 写文章 / 翻译走 Gemini 网页（常驻 Chrome 9222，与 YouTube 转写用的 GEMINI_CDP_PORT 分开），失败再用 LLM_PROVIDER 兜底
     GEMINI_WEB_CDP_PORT = 9222
     GEMINI_WEB_GENERATE = False
@@ -280,9 +286,13 @@ class Config:
         # 免费代理池（只给 youtube_transcript_api 用；空 = 不用）
         cls.FREE_PROXY_LIST_URL = os.getenv("FREE_PROXY_LIST_URL", "").strip()
         cls.FREE_PROXY_KEEP = int(os.getenv("FREE_PROXY_KEEP", "100"))          # 测通后留几个
-        cls.FREE_PROXY_TEST_MAX = int(os.getenv("FREE_PROXY_TEST_MAX", "2000"))  # 每次加载最多测几个
-        cls.FREE_PROXY_TEST_TIMEOUT = int(os.getenv("FREE_PROXY_TEST_TIMEOUT", "6"))
-        cls.FREE_PROXY_TIMEOUT = int(os.getenv("FREE_PROXY_TIMEOUT", "20"))     # 抓字幕时每个请求的超时
+        cls.FREE_PROXY_ENABLED = os.getenv("FREE_PROXY_ENABLED", "false").lower() == "true"
+        cls.FREE_PROXY_EXTRA_SOURCES = os.getenv("FREE_PROXY_EXTRA_SOURCES", "")
+        cls.FREE_PROXY_TEST_MAX = int(os.getenv("FREE_PROXY_TEST_MAX", "4000"))  # 每次加载最多测几个
+        cls.FREE_PROXY_TEST_TIMEOUT = int(os.getenv("FREE_PROXY_TEST_TIMEOUT", "6"))  # 粗筛 generate_204 的超时
+        cls.FREE_PROXY_TIMEOUT = int(os.getenv("FREE_PROXY_TIMEOUT", "8"))      # 真测/抓字幕时每个请求的超时
+        cls.FREE_PROXY_LOAD_BUDGET = int(os.getenv("FREE_PROXY_LOAD_BUDGET", "180"))
+        cls.YOUTUBE_REQUIRE_CAPTIONS = os.getenv("YOUTUBE_REQUIRE_CAPTIONS", "true").lower() == "true"
         cls.FREE_PROXY_TRIES = int(os.getenv("FREE_PROXY_TRIES", "5"))          # 每个视频最多换几个代理，都失败再直连
         cls.FREE_PROXY_RELOADS = int(os.getenv("FREE_PROXY_RELOADS", "3"))      # 池子空了最多重新下载几次
         cls.YOUTUBE_TIMEOUT = int(os.getenv("YOUTUBE_SEARCH_TIMEOUT", "180"))
@@ -296,6 +306,8 @@ class Config:
         cls.GEMINI_PYTHON = os.getenv("GEMINI_PYTHON", sys.executable)
         cls.GEMINI_ATTEMPTS = int(os.getenv("GEMINI_ATTEMPTS", "2"))
         cls.GEMINI_TIMEOUT = int(os.getenv("GEMINI_TIMEOUT", "900"))
+        cls.GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS = int(os.getenv("GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS", "3"))
+        cls.GEMINI_SEARCH_MAX_CONSEC_FAILS = int(os.getenv("GEMINI_SEARCH_MAX_CONSEC_FAILS", "3"))
         cls.GEMINI_WEB_GENERATE = os.getenv("GEMINI_WEB_GENERATE", "false").lower() == "true"
         cls.GEMINI_WEB_TRANSLATE = os.getenv("GEMINI_WEB_TRANSLATE", "false").lower() == "true"
         cls.GEMINI_WEB_CONCURRENCY = int(os.getenv("GEMINI_WEB_CONCURRENCY", "3"))

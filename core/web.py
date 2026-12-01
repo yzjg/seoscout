@@ -136,7 +136,7 @@ async def _ask_gemini(prompt: str, extract: str, max_wait: int, log_file, rnd: i
     except Exception:
         return None, "输出不是 JSON"
     if result.get("error"):
-        if result.get("code") in ("usage_limit", "login", "captcha"):
+        if result.get("code") in ("usage_limit", "login", "captcha", "restricted"):
             return None, f"{USAGE_LIMIT}[{result['code']}] " + str(result["error"])[:160]
         return None, str(result["error"])[:200]
     return result, ""
@@ -154,6 +154,8 @@ class Web:
     """Web 搜索和提取（支持并行）"""
 
     _gemini_off = ""  # Gemini 额度用完的原因；非空后本进程的搜索/读取直接走 Serper / Fandom API / Jina
+    _search_fails = 0  # Gemini 搜索连续失败次数（成功清零），到 GEMINI_SEARCH_MAX_CONSEC_FAILS 就设 _search_off
+    _search_off = ""   # 非空后本进程的搜索直接走 Serper（读取不受影响）
 
     def __init__(self):
         self.config = Config
@@ -282,11 +284,15 @@ class Web:
         log_file = _gemini_log("gemini-search", keyword)
         reason = ""
         t = None
+        if Web._search_off:  # 已熔断：不排队、不记失败，直接交给 Serper
+            return []
         async with self._gemini_sem:
             t = Timer()  # 从拿到并发名额开始计时，不算排队
             for rnd in range(1, 3):
-                if Web._gemini_off:
-                    reason = Web._gemini_off
+                if Web._search_off and rnd == 1:  # 排队期间已熔断：不算一次 Gemini 尝试
+                    return []
+                if Web._gemini_off or Web._search_off:
+                    reason = Web._gemini_off or Web._search_off
                     break
                 result, reason = await _ask_gemini(prompt, "links", cfg.GEMINI_SEARCH_MAX_WAIT, log_file, rnd)
                 if result is None:
@@ -309,12 +315,17 @@ class Web:
                                          snippet="", selected=True))
                 items = items[:cfg.GEMINI_SEARCH_MAX_LINKS]
                 if len(items) >= cfg.GEMINI_SEARCH_MIN_LINKS:
+                    Web._search_fails = 0
                     source_stats.record("web_search", "gemini", keyword, True, t.s, links=len(items), rounds=rnd)
                     print(f"  🌐 Gemini 搜索 {keyword}: {len(items)} 条链接（{t.s:.1f}s）")
                     return items
                 reason = f"只拿到 {len(items)} 条可用链接"
         source_stats.record("web_search", "gemini", keyword, False, t.s, reason=reason[:200])
         print(f"  ↩️  Gemini 搜索失败（{reason}，{t.s:.1f}s），改用 Serper: {keyword} (log {log_file})")
+        Web._search_fails += 1
+        if Web._search_fails >= cfg.GEMINI_SEARCH_MAX_CONSEC_FAILS and not Web._search_off:
+            Web._search_off = f"本轮停用: Gemini 搜索连续失败 {Web._search_fails} 次"
+            print(f"  ⛔ {Web._search_off}；后面的关键词都直接用 Serper")
         return []
 
     async def _read_gemini(self, item: WebItem) -> str:
