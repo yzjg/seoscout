@@ -19,6 +19,7 @@ from .utils import format_duration, load_cache, save_cache
 from . import source_stats
 from .source_stats import Timer
 from .free_proxy import pool as free_proxy_pool, TimeoutSession
+from . import yt_proxy
 
 
 class YouTube:
@@ -619,6 +620,31 @@ class YouTube:
         print(f"    ⚠️ {video_id}: {self.config.FREE_PROXY_TRIES} 个免费代理都失败，改直连")
         return None
 
+    def _via_sub(self, video_id: str, op, what="拿到字幕"):
+        """走订阅节点代理（yt-mihomo，每个新连接换下一个节点）。返回值约定同 _via_free_proxy；没配订阅返回 None。"""
+        import time
+        url = yt_proxy.proxy_url()
+        if not url:
+            return None
+        for i in range(self.config.YT_PROXY_TRIES):
+            t0 = time.monotonic()
+            try:
+                session = TimeoutSession(15)
+                session.proxies.update({"http": url, "https": url})
+                result = op(YouTubeTranscriptApi(http_client=session))
+                self._via[video_id] = "sub-node"
+                print(f"    🛰️ {video_id}: 订阅节点{what}（第 {i+1} 次，{time.monotonic()-t0:.1f}s）")
+                return result
+            except Exception as e:
+                name = type(e).__name__
+                if name in self.NO_RETRY_ERRORS:
+                    print(f"    ⚠️ {video_id}: {name}（视频本身没字幕，不再换节点）")
+                    self._via[video_id] = "sub-node"
+                    return ""
+                print(f"    🔄 {video_id}: 订阅节点失败 {name}（{time.monotonic()-t0:.1f}s），换下一个节点 ({i+1}/{self.config.YT_PROXY_TRIES})")
+        print(f"    ⚠️ {video_id}: 订阅节点 {self.config.YT_PROXY_TRIES} 次都失败，改用免费代理/直连")
+        return None
+
     def _get_transcript_free_proxy(self, video_id: str):
         return self._via_free_proxy(video_id, lambda api: self._fetch_text(api, video_id))
 
@@ -628,6 +654,10 @@ class YouTube:
         def op(api):
             return "yes" if list(api.list(video_id)) else ""
         use_tunnel = self.config.use_proxy_for_stage("extract") and self.config.get_proxy_url_for_stage("extract")
+        if not use_tunnel:
+            r = self._via_sub(video_id, op, what="查到字幕")
+            if r is not None:
+                return bool(r)
         if not use_tunnel and free_proxy_pool.enabled():
             r = self._via_free_proxy(video_id, op, what="查到字幕")
             if r is not None:
@@ -686,7 +716,11 @@ class YouTube:
         use_proxy = self.config.use_proxy_for_stage("extract") and self.config.get_proxy_url_for_stage("extract")
         max_retries = self.config.YOUTUBE_RETRIES
 
-        # 没配隧道代理、配了免费代理列表：先轮流用免费代理，都失败再按原来的方式直连
+        # 没配隧道代理：先走订阅节点，再轮流用免费代理，都失败再按原来的方式直连
+        if not use_proxy:
+            content = self._via_sub(video_id, lambda api: self._fetch_text(api, video_id))
+            if content is not None:
+                return content
         if not use_proxy and free_proxy_pool.enabled():
             content = self._get_transcript_free_proxy(video_id)
             if content is not None:

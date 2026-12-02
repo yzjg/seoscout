@@ -54,6 +54,10 @@ class Config:
     FREE_PROXY_EXTRA_SOURCES = ""   # 逗号分隔的额外代理列表 URL（一行一个代理）
     FREE_PROXY_LOAD_BUDGET = 180    # 每次加载测活最多花几秒
     YOUTUBE_REQUIRE_CAPTIONS = True  # 搜索阶段先查字幕，没字幕的视频换下一个
+    YT_SUB_URL = ""          # YouTube 字幕专用订阅（独立 yt-mihomo 进程，不影响 Clash）；空 = 不用
+    YT_PROXY_PORT = 17899    # yt-mihomo 监听端口（控制口 +1）
+    YT_PROXY_TRIES = 3       # 每个视频在订阅节点上最多试几次（每次新连接换下一个节点）
+    YT_NODE_RECHECK_HOURS = 6  # 节点能否取到字幕的检测结果缓存几小时
 
     # ============================================================
     # YouTube configuration
@@ -293,6 +297,10 @@ class Config:
         cls.FREE_PROXY_TIMEOUT = int(os.getenv("FREE_PROXY_TIMEOUT", "8"))      # 真测/抓字幕时每个请求的超时
         cls.FREE_PROXY_LOAD_BUDGET = int(os.getenv("FREE_PROXY_LOAD_BUDGET", "180"))
         cls.YOUTUBE_REQUIRE_CAPTIONS = os.getenv("YOUTUBE_REQUIRE_CAPTIONS", "true").lower() == "true"
+        cls.YT_SUB_URL = os.getenv("YT_SUB_URL", "").strip()
+        cls.YT_PROXY_PORT = int(os.getenv("YT_PROXY_PORT", "17899"))
+        cls.YT_PROXY_TRIES = int(os.getenv("YT_PROXY_TRIES", "3"))
+        cls.YT_NODE_RECHECK_HOURS = float(os.getenv("YT_NODE_RECHECK_HOURS", "6"))
         cls.FREE_PROXY_TRIES = int(os.getenv("FREE_PROXY_TRIES", "5"))          # 每个视频最多换几个代理，都失败再直连
         cls.FREE_PROXY_RELOADS = int(os.getenv("FREE_PROXY_RELOADS", "3"))      # 池子空了最多重新下载几次
         cls.YOUTUBE_TIMEOUT = int(os.getenv("YOUTUBE_SEARCH_TIMEOUT", "180"))
