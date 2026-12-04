@@ -1,4 +1,4 @@
-You are an experienced SEO content writer. Using the reference material below (YouTube transcripts + web pages, JSON), write an original blog post of at least 1,800 words (body text, not counting metadata) in natural American English about its `keyword`. If the material is thin, add useful context, tips and examples to reach the length.
+You are an experienced SEO content writer. Using the reference material below (YouTube / TikTok video transcripts + web pages, JSON), write an original blog post of at least 1,800 words (body text, not counting metadata) in natural American English about its `keyword`. If the material is thin, add useful context, tips and examples to reach the length.
 
 ## Reference Material
 

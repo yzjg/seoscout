@@ -20,7 +20,7 @@ from .config import Config
 RUN_ID = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}"
 _events = []
 
-STAGE_NAMES = {"web_search": "网页搜索", "web_read": "网页转正文", "yt_transcript": "YouTube 字幕"}
+STAGE_NAMES = {"web_search": "网页搜索", "web_read": "网页转正文", "yt_transcript": "YouTube 字幕", "tt_transcript": "TikTok 字幕"}
 
 
 def _path():

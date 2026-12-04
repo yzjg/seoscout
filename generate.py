@@ -192,7 +192,7 @@ async def run_generate(
         merged = load_json(collected_path) or {}
         srcs = merged.get('sources', {})
         dropped = []
-        for kind, key in (('youtube', 'videos'), ('web', 'pages')):
+        for kind, key in (('youtube', 'videos'), ('tiktok', 'videos'), ('web', 'pages')):
             block = srcs.get(kind, {})
             kept = []
             for src in block.get(key, []):
@@ -200,7 +200,7 @@ async def run_generate(
                 (dropped if problem else kept).append(f"{src.get('url', '?')[:80]} {problem}" if problem else src)
             block[key] = kept
             block['count'] = len(kept)
-        merged['total_sources'] = sum(srcs.get(k, {}).get('count', 0) for k in ('youtube', 'web'))
+        merged['total_sources'] = sum(srcs.get(k, {}).get('count', 0) for k in ('youtube', 'tiktok', 'web'))
         if merged['total_sources'] == 0:
             no_material.append((keyword, "资料全部不可用：" + "；".join(dropped) if dropped else "资料包为空"))
             continue

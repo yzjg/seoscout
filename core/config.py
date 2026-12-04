@@ -72,6 +72,20 @@ class Config:
     YOUTUBE_RETRIES = 3
     YOUTUBE_TIMEOUT = 180
 
+    # ============================================================
+    # TikTok configuration（访客可用的 Discover 关键词页 + 视频页字幕，不登录、不带 Cookie）
+    # ============================================================
+    TIKTOK_ENABLED = True
+    TIKTOK_MAX_RESULTS = 2       # 每个关键词留几条有英文字幕的视频
+    TIKTOK_EXTRACT_TOP_K = 2
+    TIKTOK_MIN_DURATION = 40     # 太短的视频字幕不到 500 字符，会被 source_problem 当"正文过短"丢掉
+    TIKTOK_MAX_DURATION = 900
+    TIKTOK_SUGGESTIONS = 5       # 关键词本身没有 Discover 页时，最多试几个搜索联想词的页
+    TIKTOK_SEARCH_WORKERS = 3
+    TIKTOK_EXTRACT_WORKERS = 5
+    TIKTOK_DELAY = 0.5           # 每个请求前等几秒，别打太快被限流
+    TIKTOK_TIMEOUT = 30
+
     # 字幕优先走 Gemini 网页（gemini-browser/query.py），失败再回退 youtube_transcript_api
     GEMINI_TRANSCRIPT = True
     GEMINI_CDP_PORT = 9225           # 9225 常驻 Chrome 登录的是 Gemini Ultra 账号（英文界面）
@@ -304,6 +318,18 @@ class Config:
         cls.FREE_PROXY_TRIES = int(os.getenv("FREE_PROXY_TRIES", "5"))          # 每个视频最多换几个代理，都失败再直连
         cls.FREE_PROXY_RELOADS = int(os.getenv("FREE_PROXY_RELOADS", "3"))      # 池子空了最多重新下载几次
         cls.YOUTUBE_TIMEOUT = int(os.getenv("YOUTUBE_SEARCH_TIMEOUT", "180"))
+
+        # TikTok
+        cls.TIKTOK_ENABLED = os.getenv("TIKTOK_ENABLED", "true").lower() == "true"
+        cls.TIKTOK_MAX_RESULTS = int(os.getenv("TIKTOK_MAX_RESULTS", "2"))
+        cls.TIKTOK_EXTRACT_TOP_K = int(os.getenv("TIKTOK_EXTRACT_TOP_K", "2"))
+        cls.TIKTOK_MIN_DURATION = int(os.getenv("TIKTOK_MIN_DURATION", "40"))
+        cls.TIKTOK_MAX_DURATION = int(os.getenv("TIKTOK_MAX_DURATION", "900"))
+        cls.TIKTOK_SUGGESTIONS = int(os.getenv("TIKTOK_SUGGESTIONS", "5"))
+        cls.TIKTOK_SEARCH_WORKERS = int(os.getenv("TIKTOK_SEARCH_WORKERS", "3"))
+        cls.TIKTOK_EXTRACT_WORKERS = int(os.getenv("TIKTOK_EXTRACT_WORKERS", "5"))
+        cls.TIKTOK_DELAY = float(os.getenv("TIKTOK_DELAY", "0.5"))
+        cls.TIKTOK_TIMEOUT = int(os.getenv("TIKTOK_TIMEOUT", "30"))
 
         cls.GEMINI_TRANSCRIPT = os.getenv("GEMINI_TRANSCRIPT", "true").lower() == "true"
         cls.GEMINI_CDP_PORT = int(os.getenv("GEMINI_CDP_PORT", "9225"))
@@ -605,6 +631,11 @@ class Config:
         print(f"  - Extract top-k:   {cls.YOUTUBE_EXTRACT_TOP_K}")
         print(f"  - Search workers:  {cls.YOUTUBE_SEARCH_WORKERS}")
         print(f"  - Extract workers: {cls.YOUTUBE_EXTRACT_WORKERS}")
+        print(f"\nTikTok:")
+        print(f"  - Enabled:         {'yes' if cls.TIKTOK_ENABLED else 'no'}")
+        print(f"  - Max results:     {cls.TIKTOK_MAX_RESULTS}")
+        print(f"  - Duration:        {cls.TIKTOK_MIN_DURATION}-{cls.TIKTOK_MAX_DURATION}s")
+        print(f"  - Extract top-k:   {cls.TIKTOK_EXTRACT_TOP_K}")
         print(f"\nWeb:")
         print(f"  - Search results:  {cls.WEB_SEARCH_TOP_N}")
         print(f"  - Search workers:  {cls.WEB_SEARCH_CONCURRENCY}")

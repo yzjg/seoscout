@@ -3,7 +3,7 @@
 """
 Step 1: Search & collect metadata
 
-Search YouTube and Web in parallel for each keyword,
+Search YouTube, TikTok and Web in parallel for each keyword,
 output search_results.json for review.
 """
 
@@ -24,6 +24,7 @@ if sys.platform == 'win32':
 
 from .core.config import Config
 from .core.youtube import YouTube
+from .core.tiktok import TikTok
 from .core.web import Web
 from .core.utils import load_keywords_from_json, save_json, ensure_dir
 
@@ -46,6 +47,8 @@ def load_existing_results() -> Dict[str, Dict]:
                 'youtube': kw_data.get('youtube', {'count': 0, 'items': []}),
                 'web': kw_data.get('web', {'count': 0, 'items': []})
             }
+            if 'tiktok' in kw_data:   # 没有这个键 = 还没成功搜过 TikTok
+                existing[keyword]['tiktok'] = kw_data['tiktok']
 
         return existing
     except Exception as e:
@@ -79,8 +82,10 @@ def merge_results(
     all_keywords: List[Dict],
     existing_results: Dict[str, Dict],
     youtube_new: Dict[str, List],
-    web_new: Dict[str, List]
+    web_new: Dict[str, List],
+    tiktok_new: Dict[str, List] = None
 ) -> List[Dict]:
+    tiktok_new = tiktok_new or {}
     merged = []
 
     for kw_dict in all_keywords:
@@ -108,12 +113,19 @@ def merge_results(
             'items': [item.to_dict() for item in new_web]
         } if new_web else existing_web
 
-        merged.append({
+        row = {
             'keyword': keyword,
             'category': category,
             'youtube': final_youtube,
             'web': final_web
-        })
+        }
+        # TikTok：这次搜成功了（哪怕 0 条）就用新结果；这次没搜 / 出错就保留上次的；都没有就不写这个键（下次重搜）
+        if keyword in tiktok_new:
+            row['tiktok'] = {'count': len(tiktok_new[keyword]),
+                             'items': [item.to_dict() for item in tiktok_new[keyword]]}
+        elif 'tiktok' in existing:
+            row['tiktok'] = existing['tiktok']
+        merged.append(row)
 
     return merged
 
@@ -213,6 +225,9 @@ async def run_search(project: str, keywords_file: str):
 
     existing_results = load_existing_results()
     youtube_retry, web_retry = filter_keywords_for_retry(keywords, existing_results)
+    # TikTok 搜过就不再搜（0 条也算搜过：多数长尾词在 TikTok 本来就没有合适的视频，不像 YouTube 那样重试）
+    tiktok_todo = [k for k in keyword_strings if 'tiktok' not in existing_results.get(k, {})] \
+        if Config.TIKTOK_ENABLED else []
 
     print(f"\n📊 Retry stats:")
     print(f"  - Total:          {len(keyword_strings)}")
@@ -220,14 +235,18 @@ async def run_search(project: str, keywords_file: str):
     print(f"  - Web retry:      {len(web_retry)}")
     print(f"  - YouTube cached: {len(keyword_strings) - len(youtube_retry)}")
     print(f"  - Web cached:     {len(keyword_strings) - len(web_retry)}")
+    print(f"  - TikTok todo:    {len(tiktok_todo)}" + ("" if Config.TIKTOK_ENABLED else " (TIKTOK_ENABLED=false)"))
 
     yt = YouTube()
     web = Web()
 
+    tt = TikTok()
+
     yt_results = {}
     web_results = {}
+    tt_results = {}
 
-    if youtube_retry or web_retry:
+    if youtube_retry or web_retry or tiktok_todo:
         print("\n" + "=" * 70)
         print("  Starting search (with auto-retry)")
         print("=" * 70)
@@ -238,14 +257,18 @@ async def run_search(project: str, keywords_file: str):
         async def web_search_with_topic(kws):
             return await web.search_batch(kws, topic_name=topic_name)
 
-        yt_results, web_results = await asyncio.gather(
+        async def tt_search(kws):
+            return await tt.search_batch(kws, topic_name=topic_name) if kws else {}
+
+        yt_results, web_results, tt_results = await asyncio.gather(
             search_with_retry(yt_search_with_topic, youtube_retry, "YouTube"),
-            search_with_retry(web_search_with_topic, web_retry, "Web")
+            search_with_retry(web_search_with_topic, web_retry, "Web"),
+            tt_search(tiktok_todo)
         )
     else:
         print("\n✅ All keywords already have results, skipping search")
 
-    keyword_data = merge_results(keywords, existing_results, yt_results, web_results)
+    keyword_data = merge_results(keywords, existing_results, yt_results, web_results, tt_results)
 
     pending = {
         "version": "2.0",
@@ -259,11 +282,13 @@ async def run_search(project: str, keywords_file: str):
 
     total_yt = sum(kw['youtube']['count'] for kw in keyword_data)
     total_web = sum(kw['web']['count'] for kw in keyword_data)
+    total_tt = sum(kw.get('tiktok', {}).get('count', 0) for kw in keyword_data)
 
     print("\n" + "=" * 70)
     print("  ✅ Search complete")
     print("=" * 70)
     print(f"YouTube: {total_yt} videos")
+    print(f"TikTok: {total_tt} videos")
     print(f"Web:    {total_web} pages")
     print(f"Output: {output_file}")
     print("\nNext steps:")

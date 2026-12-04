@@ -27,6 +27,22 @@ class YouTubeItem:
 
 
 @dataclass
+class TikTokItem:
+    """TikTok 视频项（title = 视频文案）"""
+    title: str
+    url: str
+    video_id: str
+    author: str
+    duration_seconds: int
+    view_count: int
+    found_on: str = ""   # 从哪个 Discover 页找到的（tiktok.com/discover/<slug>）
+    selected: bool = True
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+@dataclass
 class WebItem:
     """Web 页面项"""
     title: str
