@@ -97,13 +97,24 @@ class Config:
     GEMINI_ATTEMPTS = 2
     GEMINI_TIMEOUT = 900
     GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS = 3  # 字幕转写连续失败这么多次就本轮停用 Gemini，后面的视频直接走字幕接口
-    GEMINI_SEARCH_MAX_CONSEC_FAILS = 3      # 网页搜索 Gemini 连续失败这么多次就本轮停用 Gemini 搜索，后面的关键词直接走 Serper
+    GEMINI_SEARCH_MAX_CONSEC_FAILS = 1      # 网页搜索 Gemini 连续失败这么多次就本轮停用 Gemini 搜索，后面的关键词直接走 Serper
     # 写文章 / 翻译走 Gemini 网页（常驻 Chrome 9222，与 YouTube 转写用的 GEMINI_CDP_PORT 分开），失败再用 LLM_PROVIDER 兜底
     GEMINI_WEB_CDP_PORT = 9222
     GEMINI_WEB_GENERATE = False
     GEMINI_WEB_TRANSLATE = False
     GEMINI_WEB_CONCURRENCY = 3       # 同时开几个 Gemini tab（输入/提交由 query.py 文件锁串行）
     GEMINI_WEB_ATTEMPTS = 3          # query.py 内部重试（每次新 tab，指数退避）
+    GEMINI_SEARCH_ATTEMPTS = 1       # 网页搜索时 query.py 只试 1 次（没回答多半是限流/卡住，重试白等）
+    GEMINI_SEARCH_ROUNDS = 1         # 网页搜索整轮重问次数
+    GOOGLE_WEB_SEARCH = True         # 搜索先 Google 直搜（google-search-browser/query.py），不够再 Gemini → Serper
+    GOOGLE_SEARCH_CDP_PORT = 9222
+    GOOGLE_SEARCH_SCRIPT = str(Path.home() / ".openclaw/skills/google-search-browser/query.py")
+    GOOGLE_SEARCH_PAGES = 2
+    GOOGLE_SEARCH_ATTEMPTS = 2
+    GOOGLE_SEARCH_MIN_LINKS = 3
+    GOOGLE_SEARCH_CONCURRENCY = 2
+    GOOGLE_SEARCH_TIMEOUT = 240
+    GOOGLE_SEARCH_MAX_CONSEC_FAILS = 3
     GEMINI_WEB_MAX_WAIT = 600        # 单次等回答秒数
     GEMINI_WEB_TIMEOUT = 2400        # 整个 query.py 子进程的硬超时
     GEMINI_WEB_MAX_CONSEC_FAILS = 4  # 连续失败这么多次就本轮停用网页，全部走兜底
@@ -341,7 +352,7 @@ class Config:
         cls.GEMINI_ATTEMPTS = int(os.getenv("GEMINI_ATTEMPTS", "2"))
         cls.GEMINI_TIMEOUT = int(os.getenv("GEMINI_TIMEOUT", "900"))
         cls.GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS = int(os.getenv("GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS", "3"))
-        cls.GEMINI_SEARCH_MAX_CONSEC_FAILS = int(os.getenv("GEMINI_SEARCH_MAX_CONSEC_FAILS", "3"))
+        cls.GEMINI_SEARCH_MAX_CONSEC_FAILS = int(os.getenv("GEMINI_SEARCH_MAX_CONSEC_FAILS", "1"))
         cls.GEMINI_WEB_GENERATE = os.getenv("GEMINI_WEB_GENERATE", "false").lower() == "true"
         cls.GEMINI_WEB_TRANSLATE = os.getenv("GEMINI_WEB_TRANSLATE", "false").lower() == "true"
         cls.GEMINI_WEB_CONCURRENCY = int(os.getenv("GEMINI_WEB_CONCURRENCY", "3"))
@@ -349,12 +360,27 @@ class Config:
         cls.GEMINI_WEB_MAX_WAIT = int(os.getenv("GEMINI_WEB_MAX_WAIT", "600"))
         cls.GEMINI_WEB_TIMEOUT = int(os.getenv("GEMINI_WEB_TIMEOUT", "2400"))
         cls.GEMINI_WEB_MAX_CONSEC_FAILS = int(os.getenv("GEMINI_WEB_MAX_CONSEC_FAILS", "4"))
-        # Web 搜索先问 Gemini 网页端（GEMINI_WEB_CDP_PORT 上的 Chrome），拿不到足够链接再走 Serper
+        # Web 搜索顺序：Google 直搜（GOOGLE_SEARCH_CDP_PORT 上的 Chrome 打开 google.com/search 抽结果链接，
+        # 排除 BLOCKED_DOMAINS 里的视频平台等）→ Gemini 网页端 → Serper；前一种拿不到足够链接再用下一种
+        cls.GOOGLE_WEB_SEARCH = os.getenv("GOOGLE_WEB_SEARCH", "true").lower() == "true"
+        cls.GOOGLE_SEARCH_CDP_PORT = int(os.getenv("GOOGLE_SEARCH_CDP_PORT", str(cls.GEMINI_WEB_CDP_PORT)))
+        cls.GOOGLE_SEARCH_SCRIPT = os.path.expanduser(os.getenv(
+            "GOOGLE_SEARCH_SCRIPT", "~/.openclaw/skills/google-search-browser/query.py"))
+        cls.GOOGLE_SEARCH_PAGES = int(os.getenv("GOOGLE_SEARCH_PAGES", "2"))          # 最多翻几页
+        cls.GOOGLE_SEARCH_ATTEMPTS = int(os.getenv("GOOGLE_SEARCH_ATTEMPTS", "2"))    # 页面出错换新 tab 重试次数
+        cls.GOOGLE_SEARCH_MIN_LINKS = int(os.getenv("GOOGLE_SEARCH_MIN_LINKS", "3"))  # 少于这么多条就交给 Gemini
+        cls.GOOGLE_SEARCH_CONCURRENCY = int(os.getenv("GOOGLE_SEARCH_CONCURRENCY", "2"))
+        cls.GOOGLE_SEARCH_TIMEOUT = int(os.getenv("GOOGLE_SEARCH_TIMEOUT", "240"))    # 单个关键词总时限（含重试）
+        cls.GOOGLE_SEARCH_MAX_CONSEC_FAILS = int(os.getenv("GOOGLE_SEARCH_MAX_CONSEC_FAILS", "3"))  # 页面出错连续这么多次就本轮停用
         cls.GEMINI_WEB_SEARCH = os.getenv("GEMINI_WEB_SEARCH", "true").lower() == "true"
         cls.GEMINI_SEARCH_MIN_LINKS = int(os.getenv("GEMINI_SEARCH_MIN_LINKS", "3"))
         cls.GEMINI_SEARCH_MAX_LINKS = int(os.getenv("GEMINI_SEARCH_MAX_LINKS", "20"))
         cls.GEMINI_SEARCH_MAX_WAIT = int(os.getenv("GEMINI_SEARCH_MAX_WAIT", "300"))
         cls.GEMINI_SEARCH_TIMEOUT = int(os.getenv("GEMINI_SEARCH_TIMEOUT", "1200"))
+        # Gemini 搜索早点放弃：query.py 内部只试 1 次、不再整轮重问；没回答（等满 GEMINI_SEARCH_MAX_WAIT）基本是
+        # 限流/卡住，重试也是白等，直接交给 Serper
+        cls.GEMINI_SEARCH_ATTEMPTS = int(os.getenv("GEMINI_SEARCH_ATTEMPTS", "1"))
+        cls.GEMINI_SEARCH_ROUNDS = int(os.getenv("GEMINI_SEARCH_ROUNDS", "1"))
         # 网页正文先让 Gemini 网页端转 markdown，拒答/太短再走原来的 Fandom API / Jina
         cls.GEMINI_WEB_READ = os.getenv("GEMINI_WEB_READ", "true").lower() == "true"
         cls.GEMINI_READ_MAX_WAIT = int(os.getenv("GEMINI_READ_MAX_WAIT", "400"))

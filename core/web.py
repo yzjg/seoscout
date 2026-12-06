@@ -106,12 +106,12 @@ def _gemini_log(kind: str, name: str):
     return log_dir / (re.sub(r"[^\w.-]+", "_", name)[:120] + ".log")
 
 
-async def _ask_gemini(prompt: str, extract: str, max_wait: int, log_file, rnd: int):
+async def _ask_gemini(prompt: str, extract: str, max_wait: int, log_file, rnd: int, attempts: int = 0):
     """跑一次 gemini-browser/query.py（9222 上开自己的新 tab，tab 按 targetId 绑定到这个进程，
     出错换新 tab 退避重试 GEMINI_WEB_ATTEMPTS 次）。返回 (result_dict, "") 或 (None, 失败原因)。"""
     import json
     cfg = Config
-    payload = {"question": prompt, "cdp_port": cfg.GEMINI_WEB_CDP_PORT, "attempts": cfg.GEMINI_WEB_ATTEMPTS,
+    payload = {"question": prompt, "cdp_port": cfg.GEMINI_WEB_CDP_PORT, "attempts": attempts or cfg.GEMINI_WEB_ATTEMPTS,
                "extract": extract, "max_wait": max_wait}
     if cfg.GEMINI_MODEL:
         payload["model"] = cfg.GEMINI_MODEL
@@ -156,11 +156,14 @@ class Web:
     _gemini_off = ""  # Gemini 额度用完的原因；非空后本进程的搜索/读取直接走 Serper / Fandom API / Jina
     _search_fails = 0  # Gemini 搜索连续失败次数（成功清零），到 GEMINI_SEARCH_MAX_CONSEC_FAILS 就设 _search_off
     _search_off = ""   # 非空后本进程的搜索直接走 Serper（读取不受影响）
+    _google_fails = 0  # Google 直搜页面出错连续次数（成功清零），到 GOOGLE_SEARCH_MAX_CONSEC_FAILS 就设 _google_off
+    _google_off = ""   # 非空后本进程不再 Google 直搜（人机验证 / 连续出错），直接走 Gemini / Serper
 
     def __init__(self):
         self.config = Config
         self.cleaner = ContentCleaner()  # 初始化内容清理器
         self._gemini_sem = asyncio.Semaphore(max(1, Config.GEMINI_WEB_CONCURRENCY))
+        self._google_sem = asyncio.Semaphore(max(1, Config.GOOGLE_SEARCH_CONCURRENCY))
 
     async def search_batch(self, keywords: List[str], topic_name: str = '') -> Dict[str, List[WebItem]]:
         """
@@ -179,8 +182,9 @@ class Web:
 
         # 创建信号量限制并发
         semaphore = asyncio.Semaphore(self.config.WEB_SEARCH_CONCURRENCY)
-        if self.config.GEMINI_WEB_SEARCH:
-            print(f"   先用 Gemini 网页端搜索（CDP {self.config.GEMINI_WEB_CDP_PORT}），失败再用 Serper")
+        order = (["Google 直搜（CDP %d）" % self.config.GOOGLE_SEARCH_CDP_PORT] if self.config.GOOGLE_WEB_SEARCH else []) \
+            + (["Gemini 网页端（CDP %d）" % self.config.GEMINI_WEB_CDP_PORT] if self.config.GEMINI_WEB_SEARCH else []) + ["Serper"]
+        print(f"   搜索顺序：{' → '.join(order)}，前一种拿不到足够链接再用下一种")
 
         # 并行搜索（带并发控制）
         t_batch = Timer()
@@ -211,6 +215,10 @@ class Web:
         Returns:
             WebItem 列表
         """
+        if self.config.GOOGLE_WEB_SEARCH:
+            items = await self._search_google(keyword)
+            if items:
+                return items
         if self.config.GEMINI_WEB_SEARCH:
             items = await self._search_gemini(keyword)
             if items:
@@ -274,6 +282,67 @@ class Web:
                 source_stats.record("web_search", "serper", keyword, False, t.s, reason=str(e)[:200])
                 raise Exception(f"搜索失败: {e}")
 
+    async def _search_google(self, keyword: str) -> List[WebItem]:
+        """Google 直搜：google-search-browser/query.py 在常驻 Chrome 里开自己的后台 tab 打开 google.com/search，
+        抽自然结果链接（排除 BLOCKED_DOMAINS 里的视频平台等，不够就翻第 2 页），页面出错时换新 tab 重试。
+        拿到至少 GOOGLE_SEARCH_MIN_LINKS 条才返回，否则返回 [] 交给 Gemini / Serper。
+        跳到人机验证 / 同意页、或页面连续出错 GOOGLE_SEARCH_MAX_CONSEC_FAILS 次，本轮停用 Google 直搜。"""
+        import json
+        cfg = self.config
+        if Web._google_off:
+            return []
+        log_file = _gemini_log("google-search", keyword)
+        payload = {"keyword": keyword, "cdp_port": cfg.GOOGLE_SEARCH_CDP_PORT, "pages": cfg.GOOGLE_SEARCH_PAGES,
+                   "want": cfg.WEB_SEARCH_TOP_N, "attempts": cfg.GOOGLE_SEARCH_ATTEMPTS,
+                   "exclude_domains": sorted(cfg.BLOCKED_DOMAINS)}
+        async with self._google_sem:
+            if Web._google_off:  # 排队期间已停用
+                return []
+            t = Timer()
+            reason, page_err, links = "", False, []
+            proc = None
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    cfg.GEMINI_PYTHON, cfg.GOOGLE_SEARCH_SCRIPT,
+                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                out, err = await asyncio.wait_for(proc.communicate(json.dumps(payload).encode()),
+                                                  timeout=cfg.GOOGLE_SEARCH_TIMEOUT)
+                with open(log_file, "ab") as fh:
+                    fh.write(err or b"")
+                result = json.loads(out.decode("utf-8", "replace").strip().splitlines()[-1])
+                if result.get("error"):
+                    reason, page_err = str(result["error"])[:200], True
+                    if result.get("code") in ("captcha", "consent"):
+                        Web._google_off = f"本轮停用: [{result['code']}] {reason}"
+                else:
+                    links = [l for l in result.get("links") or []
+                             if not is_blocked_domain(l.get("url", ""), cfg.BLOCKED_DOMAINS)][:cfg.WEB_SEARCH_TOP_N]
+                    if len(links) < cfg.GOOGLE_SEARCH_MIN_LINKS:
+                        reason = f"排除视频平台等后只有 {len(links)} 条链接"
+            except asyncio.TimeoutError:
+                if proc and proc.returncode is None:
+                    proc.kill()
+                    await proc.wait()
+                reason, page_err = f"超时 {cfg.GOOGLE_SEARCH_TIMEOUT}s", True
+            except Exception as e:
+                reason, page_err = f"{type(e).__name__}: {e}"[:200], True
+        if not reason:
+            Web._google_fails = 0
+            items = [WebItem(title=l.get("title") or self._title_from_url(l["url"]), url=l["url"],
+                             domain=urlparse(l["url"]).netloc, snippet="", selected=True) for l in links]
+            source_stats.record("web_search", "google", keyword, True, t.s, links=len(items))
+            print(f"  🌐 Google 直搜 {keyword}: {len(items)} 条链接（{t.s:.1f}s）")
+            return items
+        source_stats.record("web_search", "google", keyword, False, t.s, reason=reason[:200])
+        print(f"  ↩️  Google 直搜失败（{reason}，{t.s:.1f}s），改用 Gemini/Serper: {keyword} (log {log_file})")
+        if page_err:  # 只有页面出错才计入熔断；关键词下全是视频链接不算 Google 坏了
+            Web._google_fails += 1
+            if Web._google_fails >= cfg.GOOGLE_SEARCH_MAX_CONSEC_FAILS and not Web._google_off:
+                Web._google_off = f"本轮停用: Google 直搜连续出错 {Web._google_fails} 次"
+        if Web._google_off:
+            print(f"  ⛔ Google 直搜{Web._google_off}；后面的关键词直接用 Gemini / Serper")
+        return []
+
     async def _search_gemini(self, keyword: str) -> List[WebItem]:
         """Gemini 网页端搜索：让 Gemini 在 Google 搜这个关键词、列出结果链接（gemini-browser/query.py，
         extract=links 读回答里超链接的真实地址）。query.py 每次开自己的新 tab（按 targetId 认领、只关自己的），
@@ -288,13 +357,14 @@ class Web:
             return []
         async with self._gemini_sem:
             t = Timer()  # 从拿到并发名额开始计时，不算排队
-            for rnd in range(1, 3):
+            for rnd in range(1, max(1, cfg.GEMINI_SEARCH_ROUNDS) + 1):
                 if Web._search_off and rnd == 1:  # 排队期间已熔断：不算一次 Gemini 尝试
                     return []
                 if Web._gemini_off or Web._search_off:
                     reason = Web._gemini_off or Web._search_off
                     break
-                result, reason = await _ask_gemini(prompt, "links", cfg.GEMINI_SEARCH_MAX_WAIT, log_file, rnd)
+                result, reason = await _ask_gemini(prompt, "links", cfg.GEMINI_SEARCH_MAX_WAIT, log_file, rnd,
+                                                   cfg.GEMINI_SEARCH_ATTEMPTS)
                 if result is None:
                     if reason.startswith(USAGE_LIMIT):
                         self._disable_gemini(reason)

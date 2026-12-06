@@ -5,7 +5,7 @@
 汇总：每个批次结束时打印到运行日志，并追加一条 kind=summary 的记录到同一个 jsonl。
 
 stage：web_search（搜网页）/ web_read（网页转正文）/ yt_transcript（视频字幕）
-source：gemini / serper / jina / fandom-api / youtube-transcript-api / cache
+source：google（Google 直搜）/ gemini / serper / jina / fandom-api / youtube-transcript-api / cache
 seconds：这一种方式这一次花的时间（含它自己的重试）；失败后换下一种方式，下一种另记一条。
 """
 
