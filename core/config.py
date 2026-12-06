@@ -97,15 +97,15 @@ class Config:
     GEMINI_ATTEMPTS = 2
     GEMINI_TIMEOUT = 900
     GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS = 3  # 字幕转写连续失败这么多次就本轮停用 Gemini，后面的视频直接走字幕接口
-    GEMINI_SEARCH_MAX_CONSEC_FAILS = 1      # 网页搜索 Gemini 连续失败这么多次就本轮停用 Gemini 搜索，后面的关键词直接走 Serper
+    GEMINI_SEARCH_MAX_CONSEC_FAILS = 0      # 网页搜索 Gemini 连续失败这么多个关键词就本轮停用；0 = 不停用，每个关键词都照常先问 Gemini
     # 写文章 / 翻译走 Gemini 网页（常驻 Chrome 9222，与 YouTube 转写用的 GEMINI_CDP_PORT 分开），失败再用 LLM_PROVIDER 兜底
     GEMINI_WEB_CDP_PORT = 9222
     GEMINI_WEB_GENERATE = False
     GEMINI_WEB_TRANSLATE = False
     GEMINI_WEB_CONCURRENCY = 3       # 同时开几个 Gemini tab（输入/提交由 query.py 文件锁串行）
     GEMINI_WEB_ATTEMPTS = 3          # query.py 内部重试（每次新 tab，指数退避）
-    GEMINI_SEARCH_ATTEMPTS = 1       # 网页搜索时 query.py 只试 1 次（没回答多半是限流/卡住，重试白等）
-    GEMINI_SEARCH_ROUNDS = 1         # 网页搜索整轮重问次数
+    GEMINI_SEARCH_ATTEMPTS = 1       # 网页搜索每次提问 query.py 内部只试 1 次（重试次数由 GEMINI_SEARCH_ROUNDS 统一控制）
+    GEMINI_SEARCH_ROUNDS = 3         # 每个关键词最多问 Gemini 3 次（超时/出错/链接太少都算一次），都不行就用 Serper
     GOOGLE_WEB_SEARCH = True         # 搜索先 Google 直搜（google-search-browser/query.py），不够再 Gemini → Serper
     GOOGLE_SEARCH_CDP_PORT = 9222
     GOOGLE_SEARCH_SCRIPT = str(Path.home() / ".openclaw/skills/google-search-browser/query.py")
@@ -352,7 +352,7 @@ class Config:
         cls.GEMINI_ATTEMPTS = int(os.getenv("GEMINI_ATTEMPTS", "2"))
         cls.GEMINI_TIMEOUT = int(os.getenv("GEMINI_TIMEOUT", "900"))
         cls.GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS = int(os.getenv("GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS", "3"))
-        cls.GEMINI_SEARCH_MAX_CONSEC_FAILS = int(os.getenv("GEMINI_SEARCH_MAX_CONSEC_FAILS", "1"))
+        cls.GEMINI_SEARCH_MAX_CONSEC_FAILS = int(os.getenv("GEMINI_SEARCH_MAX_CONSEC_FAILS", "0"))
         cls.GEMINI_WEB_GENERATE = os.getenv("GEMINI_WEB_GENERATE", "false").lower() == "true"
         cls.GEMINI_WEB_TRANSLATE = os.getenv("GEMINI_WEB_TRANSLATE", "false").lower() == "true"
         cls.GEMINI_WEB_CONCURRENCY = int(os.getenv("GEMINI_WEB_CONCURRENCY", "3"))
@@ -377,10 +377,11 @@ class Config:
         cls.GEMINI_SEARCH_MAX_LINKS = int(os.getenv("GEMINI_SEARCH_MAX_LINKS", "20"))
         cls.GEMINI_SEARCH_MAX_WAIT = int(os.getenv("GEMINI_SEARCH_MAX_WAIT", "300"))
         cls.GEMINI_SEARCH_TIMEOUT = int(os.getenv("GEMINI_SEARCH_TIMEOUT", "1200"))
-        # Gemini 搜索早点放弃：query.py 内部只试 1 次、不再整轮重问；没回答（等满 GEMINI_SEARCH_MAX_WAIT）基本是
-        # 限流/卡住，重试也是白等，直接交给 Serper
+        # Gemini 搜索：每个关键词最多问 GEMINI_SEARCH_ROUNDS（3）次（每次 query.py 内部只试 1 次，超时/出错/链接太少
+        # 都算一次），3 次都不行这个词就用 Serper；下一个关键词照常先问 Gemini（GEMINI_SEARCH_MAX_CONSEC_FAILS=0 不熔断）。
+        # 额度用完 / 未登录 / 人机验证（_gemini_off）仍然本轮停用 Gemini
         cls.GEMINI_SEARCH_ATTEMPTS = int(os.getenv("GEMINI_SEARCH_ATTEMPTS", "1"))
-        cls.GEMINI_SEARCH_ROUNDS = int(os.getenv("GEMINI_SEARCH_ROUNDS", "1"))
+        cls.GEMINI_SEARCH_ROUNDS = int(os.getenv("GEMINI_SEARCH_ROUNDS", "3"))
         # 网页正文先让 Gemini 网页端转 markdown，拒答/太短再走原来的 Fandom API / Jina
         cls.GEMINI_WEB_READ = os.getenv("GEMINI_WEB_READ", "true").lower() == "true"
         cls.GEMINI_READ_MAX_WAIT = int(os.getenv("GEMINI_READ_MAX_WAIT", "400"))

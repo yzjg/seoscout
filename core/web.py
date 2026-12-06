@@ -154,7 +154,7 @@ class Web:
     """Web 搜索和提取（支持并行）"""
 
     _gemini_off = ""  # Gemini 额度用完的原因；非空后本进程的搜索/读取直接走 Serper / Fandom API / Jina
-    _search_fails = 0  # Gemini 搜索连续失败次数（成功清零），到 GEMINI_SEARCH_MAX_CONSEC_FAILS 就设 _search_off
+    _search_fails = 0  # Gemini 搜索连续失败的关键词数（成功清零），到 GEMINI_SEARCH_MAX_CONSEC_FAILS（>0 时）就设 _search_off
     _search_off = ""   # 非空后本进程的搜索直接走 Serper（读取不受影响）
     _google_fails = 0  # Google 直搜页面出错连续次数（成功清零），到 GOOGLE_SEARCH_MAX_CONSEC_FAILS 就设 _google_off
     _google_off = ""   # 非空后本进程不再 Google 直搜（人机验证 / 连续出错），直接走 Gemini / Serper
@@ -393,7 +393,7 @@ class Web:
         source_stats.record("web_search", "gemini", keyword, False, t.s, reason=reason[:200])
         print(f"  ↩️  Gemini 搜索失败（{reason}，{t.s:.1f}s），改用 Serper: {keyword} (log {log_file})")
         Web._search_fails += 1
-        if Web._search_fails >= cfg.GEMINI_SEARCH_MAX_CONSEC_FAILS and not Web._search_off:
+        if 0 < cfg.GEMINI_SEARCH_MAX_CONSEC_FAILS <= Web._search_fails and not Web._search_off:
             Web._search_off = f"本轮停用: Gemini 搜索连续失败 {Web._search_fails} 次"
             print(f"  ⛔ {Web._search_off}；后面的关键词都直接用 Serper")
         return []
