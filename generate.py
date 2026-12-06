@@ -240,7 +240,7 @@ async def run_generate(
     web = Config.web_channels('generate')
     print(f"     Order: {' → '.join([ch['title'] for ch in web] + [Config.LLM_PROVIDER])}\n")
 
-    # Generate: Yuanbao web → Doubao web → Gemini web → Kimi web → DeepSeek web → Grok web → LLM_PROVIDER
+    # Generate: DeepSeek web → Yuanbao web → Doubao web → Gemini web → Kimi web → Grok web → LLM_PROVIDER
     client = LLMClient(web=web)
     min_words = Config.GENERATE_MIN_WORDS
     # Web answers (Yuanbao / Doubao / Gemini / Kimi / DeepSeek / Grok) must pass this (shape + word floor), else the next one in the order

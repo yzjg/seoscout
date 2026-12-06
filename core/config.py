@@ -129,8 +129,8 @@ class Config:
     DOUBAO_WEB_MAX_WAIT = 600
     DOUBAO_WEB_TIMEOUT = 2400
     DOUBAO_WEB_MAX_CONSEC_FAILS = 4
-    # 写文章 元宝 → 豆包 → Gemini 之后走 Kimi 网页（kimi-browser/query.py，常驻 Chrome 9222 上已登录的 www.kimi.com/chat/；
-    # KIMI_MODEL 空 = 页面当前默认模型，不动）；失败（含格式校验不过）再走 DeepSeek 网页及后面的通道
+    # 写文章 DeepSeek → 元宝 → 豆包 → Gemini 之后走 Kimi 网页（kimi-browser/query.py，常驻 Chrome 9222 上已登录的 www.kimi.com/chat/；
+    # KIMI_MODEL 空 = 页面当前默认模型，不动）；失败（含格式校验不过）再走 Grok 网页及后面的通道
     KIMI_WEB_GENERATE = False
     KIMI_WEB_TRANSLATE = False
     KIMI_CDP_PORT = 9222
@@ -142,7 +142,7 @@ class Config:
     KIMI_WEB_MAX_WAIT = 600
     KIMI_WEB_TIMEOUT = 2400
     KIMI_WEB_MAX_CONSEC_FAILS = 4
-    # 然后走 DeepSeek 网页（deepseek-browser/query.py，常驻 Chrome 9222 上已登录的 chat.deepseek.com；
+    # 写文章第一道是 DeepSeek 网页（翻译时排在 Kimi 之后）（deepseek-browser/query.py，常驻 Chrome 9222 上已登录的 chat.deepseek.com；
     # 默认关掉 DeepThink / Search，只按提问里的资料写）；失败（含格式校验不过）再走后面的通道
     DEEPSEEK_WEB_GENERATE = False
     DEEPSEEK_WEB_TRANSLATE = False
@@ -480,12 +480,25 @@ class Config:
     @classmethod
     def web_channels(cls, step: str) -> list:
         """Web-page models to try before LLM_PROVIDER, in order, for step 'generate' or 'translate':
-        generate: Yuanbao web → Doubao web → Gemini web → Kimi web → DeepSeek web → Grok web (→ Arena web if switched on);
+        generate: DeepSeek web → Yuanbao web → Doubao web → Gemini web → Kimi web → Grok web (→ Arena web if switched on);
         translate: (enabled ones of) Yuanbao/Doubao/Kimi/DeepSeek/Grok/Arena web, then Gemini web last. Each one
         is driven by its own <skill>/query.py (same JSON contract), in a resident Chrome. Translate tries Google Translate
         before all of them."""
         on = step.upper()
         channels = []
+        deepseek = None
+        if getattr(cls, f"DEEPSEEK_WEB_{on}"):
+            deepseek = {
+                "name": "deepseek", "title": "DeepSeek web", "script": cls.DEEPSEEK_QUERY_SCRIPT,
+                "port": cls.DEEPSEEK_CDP_PORT, "concurrency": cls.DEEPSEEK_WEB_CONCURRENCY,
+                "attempts": cls.DEEPSEEK_WEB_ATTEMPTS, "max_wait": cls.DEEPSEEK_WEB_MAX_WAIT,
+                "timeout": cls.DEEPSEEK_WEB_TIMEOUT, "max_consec_fails": cls.DEEPSEEK_WEB_MAX_CONSEC_FAILS,
+                "payload": {"url": cls.DEEPSEEK_WEB_URL, "deepthink": cls.DEEPSEEK_DEEPTHINK,
+                            "search": cls.DEEPSEEK_SEARCH},
+            }
+            # 写文章 DeepSeek 排第一（DeepSeek → 元宝 → 豆包 → Gemini → Kimi → Grok）；翻译仍在 Kimi 之后
+            if step == "generate":
+                channels.append(deepseek)
         if getattr(cls, f"YUANBAO_WEB_{on}"):
             channels.append({
                 "name": "yuanbao", "title": "Yuanbao web", "script": cls.YUANBAO_QUERY_SCRIPT,
@@ -522,15 +535,8 @@ class Config:
                 "timeout": cls.KIMI_WEB_TIMEOUT, "max_consec_fails": cls.KIMI_WEB_MAX_CONSEC_FAILS,
                 "payload": {"url": cls.KIMI_WEB_URL, **({"model": cls.KIMI_MODEL} if cls.KIMI_MODEL else {})},
             })
-        if getattr(cls, f"DEEPSEEK_WEB_{on}"):
-            channels.append({
-                "name": "deepseek", "title": "DeepSeek web", "script": cls.DEEPSEEK_QUERY_SCRIPT,
-                "port": cls.DEEPSEEK_CDP_PORT, "concurrency": cls.DEEPSEEK_WEB_CONCURRENCY,
-                "attempts": cls.DEEPSEEK_WEB_ATTEMPTS, "max_wait": cls.DEEPSEEK_WEB_MAX_WAIT,
-                "timeout": cls.DEEPSEEK_WEB_TIMEOUT, "max_consec_fails": cls.DEEPSEEK_WEB_MAX_CONSEC_FAILS,
-                "payload": {"url": cls.DEEPSEEK_WEB_URL, "deepthink": cls.DEEPSEEK_DEEPTHINK,
-                            "search": cls.DEEPSEEK_SEARCH},
-            })
+        if deepseek and step != "generate":
+            channels.append(deepseek)
         if getattr(cls, f"GROK_WEB_{on}"):
             channels.append({
                 "name": "grok", "title": "Grok web", "script": cls.GROK_QUERY_SCRIPT,
