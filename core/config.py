@@ -174,11 +174,11 @@ class Config:
     DEEPSEEK_WEB_MAX_WAIT = 600
     DEEPSEEK_WEB_TIMEOUT = 2400
     DEEPSEEK_WEB_MAX_CONSEC_FAILS = 4
-    # 然后走 Grok 网页（grok-browser/query.py，常驻 Chrome 9225 上已登录的 grok.com；
+    # 然后走 Grok 网页（grok-browser/query.py，常驻 Chrome 9222 上已登录的 grok.com；
     # GROK_MODEL 非空时页面模型按钮必须是它，空 = 页面默认）；失败（含格式校验不过）再走后面的通道
     GROK_WEB_GENERATE = False
     GROK_WEB_TRANSLATE = False
-    GROK_CDP_PORT = 9225
+    GROK_CDP_PORT = 9222
     GROK_QUERY_SCRIPT = str(Path.home() / ".openclaw/skills/grok-browser/query.py")
     GROK_WEB_URL = "https://grok.com/"
     GROK_MODEL = ""
@@ -455,7 +455,7 @@ class Config:
         cls.DEEPSEEK_WEB_MAX_CONSEC_FAILS = int(os.getenv("DEEPSEEK_WEB_MAX_CONSEC_FAILS", "4"))
         cls.GROK_WEB_GENERATE = os.getenv("GROK_WEB_GENERATE", "false").lower() == "true"
         cls.GROK_WEB_TRANSLATE = os.getenv("GROK_WEB_TRANSLATE", "false").lower() == "true"
-        cls.GROK_CDP_PORT = int(os.getenv("GROK_CDP_PORT", "9225"))
+        cls.GROK_CDP_PORT = int(os.getenv("GROK_CDP_PORT", "9222"))
         cls.GROK_QUERY_SCRIPT = os.path.expanduser(os.getenv("GROK_QUERY_SCRIPT", cls.GROK_QUERY_SCRIPT))
         cls.GROK_WEB_URL = os.getenv("GROK_WEB_URL", cls.GROK_WEB_URL)
         cls.GROK_MODEL = os.getenv("GROK_MODEL", "").strip()
