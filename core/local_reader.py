@@ -17,7 +17,11 @@
 只处理服务器直接返回的 HTML；正文要靠 JS 渲染的页面拿不到（返回很短，调用方按"正文过短"回退 Jina）。
 命令行测试：python -m core.local_reader <url>
 """
+import json
 import re
+import subprocess
+import sys
+import threading
 from typing import Optional, Tuple
 from urllib.parse import urljoin
 
@@ -118,11 +122,15 @@ def _link_density(el: Tag) -> float:
 def _pick_root(soup: BeautifulSoup) -> Tag:
     body = soup.body or soup
     best, best_len = None, 0
+    loose, loose_len = None, 0          # 链接多的正文容器（图库 / 列表页），链接密度放宽到 0.8
     for sel in _ROOT_SELECTORS:
         for el in body.select(sel):
             n = _text_len(el)
-            if n > best_len and _link_density(el) < 0.5:
+            ld = _link_density(el)
+            if n > best_len and ld < 0.5:
                 best, best_len = el, n
+            if n > loose_len and ld < 0.8:
+                loose, loose_len = el, n
     if best is not None and best_len >= 400:
         return best
     # 类 readability：段落文字计入父节点（全额）和祖父节点（一半），取得分最高的块
@@ -140,9 +148,12 @@ def _pick_root(soup: BeautifulSoup) -> Tag:
                 scores[id(gp)] = (gp, scores.get(id(gp), (gp, 0))[1] + s / 2)
     if scores:
         el, _ = max(((e, s * (1 - _link_density(e))) for e, s in scores.values()), key=lambda x: x[1])
-        if _text_len(el) >= 200:
+        n = _text_len(el)
+        if n >= 200 and not (loose is not None and n < loose_len * 0.25):
             return el
-    return best if best is not None else body
+    if best is not None:
+        return best
+    return loose if loose is not None and loose_len >= 400 else body
 
 
 def _inline(el, base: str) -> str:
@@ -290,6 +301,50 @@ def read(url: str, timeout: int = 25, proxy: Optional[str] = None) -> str:
     if status != 200:
         raise RuntimeError(f"HTTP {status}")
     return html_to_jina(html, final_url or url)
+
+
+# ---------- 浏览器渲染（直接抓拿不到正文时：JS 渲染页、拦脚本的站） ----------
+# 每次调用起一个 web-render-browser/query.py 子进程：它只开、只读、只关自己那一个 tab（按 CDP targetId 认领），
+# 进程之间互不干扰；这里只限同时开几个，并在浏览器连不上时本轮停用。
+_render_lock = threading.Lock()
+_render_sem: Optional[threading.Semaphore] = None
+_render_fails = 0
+_render_off = ""
+
+
+def read_rendered(url: str, script: str, port: int = 9225, concurrency: int = 3, timeout: int = 90,
+                  max_wait: int = 25, max_consec_fails: int = 3) -> str:
+    """浏览器渲染后转 Jina 格式正文；失败抛异常（调用方回退 Jina）"""
+    global _render_sem, _render_fails, _render_off
+    with _render_lock:
+        if _render_sem is None:
+            _render_sem = threading.Semaphore(max(1, concurrency))
+    if _render_off:
+        raise RuntimeError(_render_off)
+    payload = json.dumps({"url": url, "cdp_port": port, "max_wait": max_wait}, ensure_ascii=False)
+    with _render_sem:
+        if _render_off:
+            raise RuntimeError(_render_off)
+        try:
+            p = subprocess.run([sys.executable, script], input=payload, capture_output=True, text=True, timeout=timeout)
+            lines = (p.stdout or "").strip().splitlines()
+            out = json.loads(lines[-1]) if lines else {"error": f"query.py 没有输出（退出码 {p.returncode}）"}
+        except subprocess.TimeoutExpired:
+            out = {"error": f"超时 {timeout}s"}
+        except Exception as e:
+            out = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
+    if "html" in out:
+        with _render_lock:
+            _render_fails = 0
+        return html_to_jina(out["html"], out.get("final_url") or url)
+    err = out.get("error") or "未知错误"
+    if out.get("code") == "connect":        # 只有浏览器本身出问题才计数停用；单个网页打不开不算
+        with _render_lock:
+            _render_fails += 1
+            if not _render_off and _render_fails >= max_consec_fails:
+                _render_off = f"本轮停用浏览器渲染（端口 {port} 连续 {_render_fails} 次连不上）: {err[:120]}"
+                print(f"  ⛔ {_render_off}")
+    raise RuntimeError(err)
 
 
 if __name__ == "__main__":

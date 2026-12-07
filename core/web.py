@@ -560,7 +560,32 @@ class Web:
                     print(f"  📄 本地读取 {len(cleaned_content)} 字符（{t.s:.1f}s）: {item.url[:80]}")
                     return (item, cleaned_content)
                 source_stats.record("web_read", "local-reader", item.url, False, t.s, reason=problem[:200])
-                print(f"    ↩️  本地读取失败（{problem}，{t.s:.1f}s），改用 Jina: {item.url[:80]}")
+                cfg = self.config
+                # 2b. 直接抓拿不到（JS 渲染、拦脚本）：浏览器开本进程自己的 tab 渲染后再取；404/410 死链不浪费浏览器
+                if cfg.LOCAL_READER_BROWSER and not re.search(r"HTTP (404|410)\b", problem):
+                    print(f"    ↩️  本地读取失败（{problem}，{t.s:.1f}s），改用浏览器渲染: {item.url[:80]}")
+                    t = Timer()
+                    try:
+                        content = await asyncio.to_thread(
+                            local_reader.read_rendered, item.url, cfg.LOCAL_READER_BROWSER_SCRIPT,
+                            cfg.LOCAL_READER_BROWSER_CDP_PORT, cfg.LOCAL_READER_BROWSER_CONCURRENCY,
+                            cfg.LOCAL_READER_BROWSER_TIMEOUT, cfg.LOCAL_READER_BROWSER_MAX_WAIT)
+                        problem = source_problem(content.split("Markdown Content:\n", 1)[-1])
+                    except Exception as e:
+                        content, problem = "", f"{type(e).__name__}: {str(e)[:100]}"
+                    if content and not problem:
+                        cleaned_content = self.cleaner.clean(content)
+                        save_cache(url_hash, "web", {"title": item.title, "url": item.url, "domain": item.domain,
+                                                     "content": cleaned_content, "source_type": "web",
+                                                     "extractor": "browser-render"}, title=item.title)
+                        source_stats.record("web_read", "browser-render", item.url, True, t.s,
+                                            chars=len(cleaned_content))
+                        print(f"  🌐 浏览器渲染读取 {len(cleaned_content)} 字符（{t.s:.1f}s）: {item.url[:80]}")
+                        return (item, cleaned_content)
+                    source_stats.record("web_read", "browser-render", item.url, False, t.s, reason=problem[:200])
+                    print(f"    ↩️  浏览器渲染失败（{problem}，{t.s:.1f}s），改用 Jina: {item.url[:80]}")
+                else:
+                    print(f"    ↩️  本地读取失败（{problem}，{t.s:.1f}s），改用 Jina: {item.url[:80]}")
 
             # 2. 缓存未命中，提取内容（带重试）；耗时含限速等待和重试
             src = "fandom-api" if fandom_api_url(item.url) else "jina"

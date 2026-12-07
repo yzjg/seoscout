@@ -220,6 +220,13 @@ class Config:
     # 读网页先用本地代码直接抓 + 转正文（core/local_reader.py，输出与 Jina 同格式），不够再走 Jina
     LOCAL_READER = True
     LOCAL_READER_TIMEOUT = 25
+    # 直接抓拿不到正文（JS 渲染 / 403 等，404 死链除外）时，在常驻 Chrome 里开本进程自己的 tab 渲染后再取
+    LOCAL_READER_BROWSER = True
+    LOCAL_READER_BROWSER_CDP_PORT = 9225
+    LOCAL_READER_BROWSER_SCRIPT = str(Path.home() / ".openclaw/skills/web-render-browser/query.py")
+    LOCAL_READER_BROWSER_CONCURRENCY = 3   # 同时开几个渲染 tab
+    LOCAL_READER_BROWSER_MAX_WAIT = 25     # 每页等渲染 / 盾放行的秒数
+    LOCAL_READER_BROWSER_TIMEOUT = 90      # 子进程硬超时
 
     # ============================================================
     # LLM API (generate + translate)
@@ -483,6 +490,13 @@ class Config:
         cls.JINA_CONCURRENCY = int(os.getenv("JINA_CONCURRENCY", "20"))
         cls.LOCAL_READER = os.getenv("LOCAL_READER", "true").lower() == "true"
         cls.LOCAL_READER_TIMEOUT = int(os.getenv("LOCAL_READER_TIMEOUT", "25"))
+        cls.LOCAL_READER_BROWSER = os.getenv("LOCAL_READER_BROWSER", "true").lower() == "true"
+        cls.LOCAL_READER_BROWSER_CDP_PORT = int(os.getenv("LOCAL_READER_BROWSER_CDP_PORT", "9225"))
+        cls.LOCAL_READER_BROWSER_SCRIPT = os.path.expanduser(os.getenv(
+            "LOCAL_READER_BROWSER_SCRIPT", "~/.openclaw/skills/web-render-browser/query.py"))
+        cls.LOCAL_READER_BROWSER_CONCURRENCY = int(os.getenv("LOCAL_READER_BROWSER_CONCURRENCY", "3"))
+        cls.LOCAL_READER_BROWSER_MAX_WAIT = int(os.getenv("LOCAL_READER_BROWSER_MAX_WAIT", "25"))
+        cls.LOCAL_READER_BROWSER_TIMEOUT = int(os.getenv("LOCAL_READER_BROWSER_TIMEOUT", "90"))
 
         # General
         cls.SEARCH_MAX_RETRIES = int(os.getenv("SEARCH_MAX_RETRIES", "3"))
