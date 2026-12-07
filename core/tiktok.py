@@ -9,6 +9,11 @@ tiktok.com/discover/<slug> 背后的公开接口（和 trends-miner/platforms/ti
 关键词的页优先 → 没有就试联想词的页 → 最后用主题名（游戏名）的页，从中挑：时长合适、带英文字幕、
 文案 / 话题标签里含主题名的视频，按与关键词的词重合度、播放量排序。
 
+TIKTOK_BROWSER_SEARCH 开着时，最前面先加一层：在已登录 TikTok 的常驻 Chrome（TIKTOK_BROWSER_CDP_PORT）里
+用 tiktok-search-browser/query.py 直接搜关键词（新游戏 / 冷门游戏没有 Discover 页，但搜索能搜到），
+同样的筛选；凑够 TIKTOK_MAX_RESULTS 就不再走 Discover，不够或出错再走上面原来的 Discover 流程。
+未登录 / 人机验证 / 连续失败 TIKTOK_BROWSER_MAX_CONSEC_FAILS 次就本轮停用浏览器搜索。
+
 提取：Discover 接口给的字幕 URL 两天左右就过期，所以提取时重新打开视频页，
 从 __UNIVERSAL_DATA_FOR_REHYDRATION__ 里拿最新的 subtitleInfos，下载英文 WebVTT 转成纯文本。
 """
@@ -16,8 +21,12 @@ tiktok.com/discover/<slug> 背后的公开接口（和 trends-miner/platforms/ti
 import asyncio
 import json
 import re
+import subprocess
+import sys
+import threading
 import time
 from typing import Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 import requests
 
@@ -69,6 +78,12 @@ def vtt_to_text(vtt: str) -> str:
 class TikTok:
     """TikTok 搜索和字幕提取（支持并行）"""
 
+    # 浏览器搜索的本轮状态（所有搜索线程共用）
+    _browser_lock = threading.Lock()
+    _browser_sem = None
+    _browser_fails = 0
+    _browser_off = ""
+
     def __init__(self):
         self.config = Config
 
@@ -111,6 +126,42 @@ class TikTok:
         d = self._api(session, "/api/search/general/preview/", keyword=keyword)
         return list(dict.fromkeys(w for w in ((x.get("content") or "").strip() for x in d.get("sug_list") or []) if w))
 
+    def _browser_search(self, keyword: str) -> Optional[List[Dict]]:
+        """已登录的常驻 Chrome 里搜关键词，返回视频列表（字段同 Discover）；没开 / 已停用 / 出错返回 None。"""
+        cfg = self.config
+        if not cfg.TIKTOK_BROWSER_SEARCH or TikTok._browser_off:
+            return None
+        with TikTok._browser_lock:
+            if TikTok._browser_sem is None:
+                TikTok._browser_sem = threading.Semaphore(max(1, cfg.TIKTOK_BROWSER_CONCURRENCY))
+        payload = json.dumps({"keyword": keyword, "cdp_port": cfg.TIKTOK_BROWSER_CDP_PORT}, ensure_ascii=False)
+        t0 = time.monotonic()
+        with TikTok._browser_sem:
+            if TikTok._browser_off:
+                return None
+            try:
+                p = subprocess.run([sys.executable, cfg.TIKTOK_BROWSER_SCRIPT], input=payload, capture_output=True,
+                                   text=True, timeout=cfg.TIKTOK_BROWSER_TIMEOUT)
+                out = json.loads((p.stdout or "").strip().splitlines()[-1]) if (p.stdout or "").strip() else {}
+            except subprocess.TimeoutExpired:
+                out = {"error": f"超时 {cfg.TIKTOK_BROWSER_TIMEOUT}s"}
+            except Exception as e:
+                out = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
+        dt = time.monotonic() - t0
+        if "items" in out:
+            TikTok._browser_fails = 0
+            print(f"    🌐 TikTok 浏览器搜索 {keyword}: {len(out['items'])} 个视频（{dt:.1f}s）")
+            return out["items"]
+        err = out.get("error") or f"query.py 没有输出（退出码 {p.returncode}）"
+        with TikTok._browser_lock:
+            TikTok._browser_fails += 1
+            if not TikTok._browser_off and (out.get("code") in ("login", "captcha")
+                                            or TikTok._browser_fails >= cfg.TIKTOK_BROWSER_MAX_CONSEC_FAILS):
+                TikTok._browser_off = f"本轮停用 TikTok 浏览器搜索: {err}"
+                print(f"  ⛔ {TikTok._browser_off}；剩下的关键词只走 Discover 页")
+        print(f"    ↩️  TikTok 浏览器搜索失败（{err}，{dt:.1f}s），改用 Discover 页: {keyword}")
+        return None
+
     # ---------- 搜索 ----------
     @staticmethod
     def _text_of(v: Dict) -> str:
@@ -141,6 +192,17 @@ class TikTok:
 
         tried, picked, seen = [], [], set()
 
+        # 先在已登录的浏览器里直接搜关键词，筛选与 Discover 页相同
+        bv = self._browser_search(keyword)
+        for v in bv or []:
+            vid_id = v.get("id")
+            if not vid_id or vid_id in seen or not self._usable(v) or not self._topic_ok(v, topic_name):
+                continue
+            seen.add(vid_id)
+            picked.append((v, f"{SITE}/search/video?q={quote(keyword)}"))
+        if bv is not None and len(picked) < want:
+            print(f"    🌐 浏览器搜到可用视频 {len(picked)}/{want}，再走 Discover 页补: {keyword}")
+
         def scan(slug):
             if not slug or slug in tried:
                 return
@@ -152,9 +214,10 @@ class TikTok:
                 if not self._topic_ok(v, topic_name):
                     continue
                 seen.add(vid_id)
-                picked.append((v, slug))
+                picked.append((v, f"{SITE}/discover/{slug}"))
 
-        scan(_slug(keyword))
+        if len(picked) < want:
+            scan(_slug(keyword))
         if len(picked) < want:
             for s in self._suggest(session, keyword)[:self.config.TIKTOK_SUGGESTIONS]:
                 scan(_slug(s))
@@ -170,7 +233,7 @@ class TikTok:
 
         picked.sort(key=score, reverse=True)
         items = []
-        for v, slug in picked[:want]:
+        for v, found_on in picked[:want]:
             author = (v.get("author") or {}).get("uniqueId") or "_"
             items.append(TikTokItem(
                 title=re.sub(r"\s+", " ", v.get("desc") or "").strip()[:200],
@@ -179,10 +242,10 @@ class TikTok:
                 author=author,
                 duration_seconds=int((v.get("video") or {}).get("duration") or 0),
                 view_count=int((v.get("stats") or {}).get("playCount") or 0),
-                found_on=f"{SITE}/discover/{slug}",
+                found_on=found_on,
             ))
         if not items:
-            print(f"    ⚠️ TikTok 没有合适的视频（试过 Discover 页: {', '.join(tried)}）")
+            print(f"    ⚠️ TikTok 没有合适的视频（{'浏览器搜索 + ' if bv is not None else ''}试过 Discover 页: {', '.join(tried)}）")
         return items
 
     async def search_batch(self, keywords: List[str], topic_name: str = '') -> Dict[str, List[TikTokItem]]:

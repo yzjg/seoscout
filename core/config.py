@@ -85,6 +85,13 @@ class Config:
     TIKTOK_EXTRACT_WORKERS = 5
     TIKTOK_DELAY = 0.5           # 每个请求前等几秒，别打太快被限流
     TIKTOK_TIMEOUT = 30
+    # 搜索先用已登录 TikTok 的常驻 Chrome 直接搜关键词（tiktok-search-browser/query.py），视频不够再走 Discover 页
+    TIKTOK_BROWSER_SEARCH = True
+    TIKTOK_BROWSER_CDP_PORT = 9224
+    TIKTOK_BROWSER_SCRIPT = str(Path.home() / ".openclaw/skills/tiktok-search-browser/query.py")
+    TIKTOK_BROWSER_CONCURRENCY = 2   # 同时开几个搜索 tab
+    TIKTOK_BROWSER_TIMEOUT = 180     # 整个 query.py 子进程的硬超时
+    TIKTOK_BROWSER_MAX_CONSEC_FAILS = 3  # 连续失败这么多次（或未登录/人机验证）就本轮停用，全走 Discover
 
     # 字幕优先走 Gemini 网页（gemini-browser/query.py），失败再回退 youtube_transcript_api
     GEMINI_TRANSCRIPT = True
@@ -341,6 +348,13 @@ class Config:
         cls.TIKTOK_EXTRACT_WORKERS = int(os.getenv("TIKTOK_EXTRACT_WORKERS", "5"))
         cls.TIKTOK_DELAY = float(os.getenv("TIKTOK_DELAY", "0.5"))
         cls.TIKTOK_TIMEOUT = int(os.getenv("TIKTOK_TIMEOUT", "30"))
+        cls.TIKTOK_BROWSER_SEARCH = os.getenv("TIKTOK_BROWSER_SEARCH", "true").lower() == "true"
+        cls.TIKTOK_BROWSER_CDP_PORT = int(os.getenv("TIKTOK_BROWSER_CDP_PORT", "9224"))
+        cls.TIKTOK_BROWSER_SCRIPT = os.path.expanduser(os.getenv(
+            "TIKTOK_BROWSER_SCRIPT", "~/.openclaw/skills/tiktok-search-browser/query.py"))
+        cls.TIKTOK_BROWSER_CONCURRENCY = int(os.getenv("TIKTOK_BROWSER_CONCURRENCY", "2"))
+        cls.TIKTOK_BROWSER_TIMEOUT = int(os.getenv("TIKTOK_BROWSER_TIMEOUT", "180"))
+        cls.TIKTOK_BROWSER_MAX_CONSEC_FAILS = int(os.getenv("TIKTOK_BROWSER_MAX_CONSEC_FAILS", "3"))
 
         cls.GEMINI_TRANSCRIPT = os.getenv("GEMINI_TRANSCRIPT", "true").lower() == "true"
         cls.GEMINI_CDP_PORT = int(os.getenv("GEMINI_CDP_PORT", "9225"))
