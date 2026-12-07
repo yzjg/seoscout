@@ -296,7 +296,8 @@ async def run_collect(project: str):
         print(f"  Failed:")
         for item, content in web_results:
             if not content:
-                print(f"    - {item.url}: {item.title}")
+                by = f"[{item.found_by}] " if getattr(item, "found_by", "") else ""
+                print(f"    - {by}{item.url}: {item.title}")
 
     print(f"\nSaved: {total_saved} files → {collected_dir}/")
     print("=" * 70)

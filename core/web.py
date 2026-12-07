@@ -100,6 +100,12 @@ def _template(name: str) -> str:
     return (Path(__file__).resolve().parent.parent / "templates" / name).read_text(encoding="utf-8").strip()
 
 
+def _read_rec(item, source, ok, seconds, **extra):
+    """记一条网页读取事件，带上这条链接是哪种搜索方法 / 哪个关键词搜到的（found_by / found_kw）"""
+    source_stats.record("web_read", source, item.url, ok, seconds, found_by=getattr(item, "found_by", ""),
+                        found_kw=getattr(item, "found_kw", ""), **extra)
+
+
 def _gemini_log(kind: str, name: str):
     from pathlib import Path
     log_dir = Path(Config.LOG_DIR or ".") / kind
@@ -271,7 +277,9 @@ class Web:
                         url=r.get('link', ''),
                         domain=domain,
                         snippet=r.get('snippet', ''),
-                        selected=True
+                        selected=True,
+                        found_by="serper",
+                        found_kw=keyword
                     ))
 
                 source_stats.record("web_search", "serper", keyword, bool(items), t.s, links=len(items),
@@ -330,7 +338,8 @@ class Web:
         if not reason:
             Web._google_fails = 0
             items = [WebItem(title=l.get("title") or self._title_from_url(l["url"]), url=l["url"],
-                             domain=urlparse(l["url"]).netloc, snippet="", selected=True) for l in links]
+                             domain=urlparse(l["url"]).netloc, snippet="", selected=True,
+                             found_by="google", found_kw=keyword) for l in links]
             source_stats.record("web_search", "google", keyword, True, t.s, links=len(items))
             print(f"  🌐 Google 直搜 {keyword}: {len(items)} 条链接（{t.s:.1f}s）")
             return items
@@ -383,7 +392,7 @@ class Web:
                         continue
                     seen.add(key)
                     items.append(WebItem(title=self._title_from_url(url), url=url, domain=host,
-                                         snippet="", selected=True))
+                                         snippet="", selected=True, found_by="gemini", found_kw=keyword))
                 items = items[:cfg.GEMINI_SEARCH_MAX_LINKS]
                 if len(items) >= cfg.GEMINI_SEARCH_MIN_LINKS:
                     Web._search_fails = 0
@@ -432,12 +441,12 @@ class Web:
                     reason = f"内容过短 {len(md)} 字符"
                     continue
                 if source_problem(md):  # 调用方会丢掉它改用 Fandom API / Jina（行为不变），这里只记成失败
-                    source_stats.record("web_read", "gemini", item.url, False, t.s, reason=f"内容不可用（{source_problem(md)}）")
+                    _read_rec(item, "gemini", False, t.s, reason=f"内容不可用（{source_problem(md)}）")
                     return md
-                source_stats.record("web_read", "gemini", item.url, True, t.s, chars=len(md), rounds=rnd)
+                _read_rec(item, "gemini", True, t.s, chars=len(md), rounds=rnd)
                 print(f"  🌐 Gemini 读取 {len(md)} 字符（{t.s:.1f}s）: {item.url[:80]}")
                 return md
-        source_stats.record("web_read", "gemini", item.url, False, t.s, reason=reason[:200])
+        _read_rec(item, "gemini", False, t.s, reason=reason[:200])
         print(f"  ↩️  Gemini 读取失败（{reason}，{t.s:.1f}s），改用 Fandom API / Jina: {item.url[:80]}")
         return ""
 
@@ -521,7 +530,7 @@ class Web:
             cache_data = load_cache(url_hash, "web", title=item.title)
             if cache_data and cache_data.get("content") and not source_problem(cache_data["content"]):
                 print(f"  💾 缓存命中: {item.title[:50]}...")
-                source_stats.record("web_read", "cache", item.url, True, 0, chars=len(cache_data["content"]),
+                _read_rec(item, "cache", True, 0, chars=len(cache_data["content"]),
                                     cached_from=cache_data.get("extractor") or "jina/fandom-api（旧缓存未记）")
                 return (item, cache_data["content"])
             content = await self._read_gemini(item)
@@ -538,7 +547,7 @@ class Web:
             cache_data = load_cache(url_hash, "web", title=item.title)
             if cache_data and cache_data.get("content") and not source_problem(cache_data["content"]):
                 print(f"  💾 缓存命中: {item.title[:50]}...")
-                source_stats.record("web_read", "cache", item.url, True, 0, chars=len(cache_data["content"]),
+                _read_rec(item, "cache", True, 0, chars=len(cache_data["content"]),
                                     cached_from=cache_data.get("extractor") or "jina/fandom-api（旧缓存未记）")
                 return (item, cache_data["content"])
 
@@ -556,10 +565,10 @@ class Web:
                     save_cache(url_hash, "web", {"title": item.title, "url": item.url, "domain": item.domain,
                                                  "content": cleaned_content, "source_type": "web",
                                                  "extractor": "local-reader"}, title=item.title)
-                    source_stats.record("web_read", "local-reader", item.url, True, t.s, chars=len(cleaned_content))
+                    _read_rec(item, "local-reader", True, t.s, chars=len(cleaned_content))
                     print(f"  📄 本地读取 {len(cleaned_content)} 字符（{t.s:.1f}s）: {item.url[:80]}")
                     return (item, cleaned_content)
-                source_stats.record("web_read", "local-reader", item.url, False, t.s, reason=problem[:200])
+                _read_rec(item, "local-reader", False, t.s, reason=problem[:200])
                 cfg = self.config
                 # 2b. 直接抓拿不到（JS 渲染、拦脚本）：浏览器开本进程自己的 tab 渲染后再取；404/410 死链不浪费浏览器
                 if cfg.LOCAL_READER_BROWSER and not re.search(r"HTTP (404|410)\b", problem):
@@ -578,11 +587,11 @@ class Web:
                         save_cache(url_hash, "web", {"title": item.title, "url": item.url, "domain": item.domain,
                                                      "content": cleaned_content, "source_type": "web",
                                                      "extractor": "browser-render"}, title=item.title)
-                        source_stats.record("web_read", "browser-render", item.url, True, t.s,
+                        _read_rec(item, "browser-render", True, t.s,
                                             chars=len(cleaned_content))
                         print(f"  🌐 浏览器渲染读取 {len(cleaned_content)} 字符（{t.s:.1f}s）: {item.url[:80]}")
                         return (item, cleaned_content)
-                    source_stats.record("web_read", "browser-render", item.url, False, t.s, reason=problem[:200])
+                    _read_rec(item, "browser-render", False, t.s, reason=problem[:200])
                     print(f"    ↩️  浏览器渲染失败（{problem}，{t.s:.1f}s），改用 Jina: {item.url[:80]}")
                 else:
                     print(f"    ↩️  本地读取失败（{problem}，{t.s:.1f}s），改用 Jina: {item.url[:80]}")
@@ -592,7 +601,7 @@ class Web:
             t = Timer()
 
             def fail(reason):
-                source_stats.record("web_read", src, item.url, False, t.s, reason=reason[:200])
+                _read_rec(item, src, False, t.s, reason=reason[:200])
                 return (item, "")
 
             for attempt in range(self.config.WEB_EXTRACT_RETRIES):
@@ -667,7 +676,7 @@ class Web:
                                 "extractor": src
                             }, title=item.title)
 
-                            source_stats.record("web_read", src, item.url, True, t.s, chars=len(cleaned_content),
+                            _read_rec(item, src, True, t.s, chars=len(cleaned_content),
                                                 attempts=attempt + 1)
                             print(f"  📄 {source} 读取 {len(cleaned_content)} 字符（{t.s:.1f}s）: {item.url[:80]}")
                             return (item, cleaned_content)

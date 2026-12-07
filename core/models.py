@@ -50,6 +50,8 @@ class WebItem:
     domain: str
     snippet: str
     selected: bool = True
+    found_by: str = ""   # 哪种方法搜到的：google（直搜）/ gemini（网页版搜索）/ serper；旧数据为空
+    found_kw: str = ""   # 用哪个关键词搜到的
 
     def to_dict(self) -> dict:
         """转换为字典"""

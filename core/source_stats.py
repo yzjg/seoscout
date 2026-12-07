@@ -85,5 +85,17 @@ def summarize(stage, wall_seconds, total):
            "final_by_source": dict(got),
            "by_source": {k: {**v, "ok_seconds": round(v["ok_seconds"], 1), "fail_seconds": round(v["fail_seconds"], 1)}
                          for k, v in by.items()}}
+    # 网页读取：按链接是哪种搜索方法搜到的（found_by）分组，看各搜索方法给的链接最终读出来多少
+    found = {}
+    for e in evs:
+        if e.get("found_by"):
+            f = found.setdefault(e["found_by"], {"links": set(), "got": set()})
+            f["links"].add(e["target"])
+            if e["ok"]:
+                f["got"].add(e["target"])
+    if found:
+        rec["by_found_by"] = {k: {"links": len(v["links"]), "got": len(v["got"])} for k, v in found.items()}
+        print("   按搜索来源：" + "｜".join(f"{k} 给的 {len(v['links'])} 个链接读出 {len(v['got'])} 个"
+                                         for k, v in sorted(found.items(), key=lambda kv: -len(kv[1]["links"]))))
     _append(rec)
     return rec
