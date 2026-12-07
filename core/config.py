@@ -514,6 +514,8 @@ class Config:
         cls.LLM_PROVIDER = os.getenv("LLM_PROVIDER", "api").strip().lower()
         if cls.LLM_PROVIDER not in ("api", "claude_cli"):
             raise ValueError(f"LLM_PROVIDER must be 'api' or 'claude_cli', got {cls.LLM_PROVIDER!r}")
+        # true = 只用网页模型：网页模型都失败时不兜底到 LLM_PROVIDER（不花 Claude / API 额度），这一条记为失败
+        cls.LLM_WEB_ONLY = os.getenv("LLM_WEB_ONLY", "false").strip().lower() == "true"
         cls.CLAUDE_CLI_BIN = os.getenv("CLAUDE_CLI_BIN", "claude")
         cls.CLAUDE_CLI_MODEL = os.getenv("CLAUDE_CLI_MODEL", "opus")
         cls.CLAUDE_CLI_TRANSLATE_MODEL = os.getenv("CLAUDE_CLI_TRANSLATE_MODEL", "").strip() or cls.CLAUDE_CLI_MODEL

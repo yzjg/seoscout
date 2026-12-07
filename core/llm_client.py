@@ -257,7 +257,12 @@ class LLMClient:
                         meta['source'] = ch.title   # 这次回答来自哪个模型；修复轮会覆盖成最后一次的来源
                     return content
                 later = [c.title for c in channels[i + 1:] if not c.disabled]
-                print(f"  ↩️  Falling back to {later[0] if later else self.provider}: {label}")
+                if later or not Config.LLM_WEB_ONLY:
+                    print(f"  ↩️  Falling back to {later[0] if later else self.provider}: {label}")
+            if Config.LLM_WEB_ONLY:
+                self.stats['failed_requests'] += 1
+                print(f"  ⛔ LLM_WEB_ONLY: no web model answered, not falling back to {self.provider}: {label}")
+                return None
             if meta is not None:
                 meta['source'] = self.provider
             if self.provider == "claude_cli":
