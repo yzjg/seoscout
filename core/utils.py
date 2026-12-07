@@ -356,4 +356,11 @@ def save_cache(identifier: str, cache_type: str, data: dict, title: str = None) 
         **data,
         "cached_at": datetime.now().isoformat()
     }
-    save_json(cache_data, cache_path)
+    try:
+        save_json(cache_data, cache_path)
+    except OSError:
+        # 标题里有文件系统不认的字符（如系统版本不支持的新 emoji → Errno 92 Illegal byte sequence）或文件名过长：
+        # 改用只有 identifier 的文件名（load_cache 找不到带标题的文件时会回退读这个）
+        if not title:
+            raise
+        save_json(cache_data, get_cache_path(identifier, cache_type, title=None))
