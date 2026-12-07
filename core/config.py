@@ -217,6 +217,9 @@ class Config:
     WEB_SEARCH_CONCURRENCY = 5
     JINA_RPM = 200
     JINA_CONCURRENCY = 20
+    # 读网页先用本地代码直接抓 + 转正文（core/local_reader.py，输出与 Jina 同格式），不够再走 Jina
+    LOCAL_READER = True
+    LOCAL_READER_TIMEOUT = 25
 
     # ============================================================
     # LLM API (generate + translate)
@@ -478,6 +481,8 @@ class Config:
         cls.WEB_SEARCH_CONCURRENCY = int(os.getenv("WEB_SEARCH_CONCURRENCY", "5"))
         cls.JINA_RPM = int(os.getenv("JINA_RPM", "200"))
         cls.JINA_CONCURRENCY = int(os.getenv("JINA_CONCURRENCY", "20"))
+        cls.LOCAL_READER = os.getenv("LOCAL_READER", "true").lower() == "true"
+        cls.LOCAL_READER_TIMEOUT = int(os.getenv("LOCAL_READER_TIMEOUT", "25"))
 
         # General
         cls.SEARCH_MAX_RETRIES = int(os.getenv("SEARCH_MAX_RETRIES", "3"))

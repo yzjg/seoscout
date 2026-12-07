@@ -17,6 +17,7 @@ from .utils import is_blocked_domain, load_cache, save_cache, get_url_hash, sour
 from .cleaner import ContentCleaner
 from . import source_stats
 from .source_stats import Timer
+from . import local_reader
 
 
 class TokenBucket:
@@ -540,6 +541,26 @@ class Web:
                 source_stats.record("web_read", "cache", item.url, True, 0, chars=len(cache_data["content"]),
                                     cached_from=cache_data.get("extractor") or "jina/fandom-api（旧缓存未记）")
                 return (item, cache_data["content"])
+
+            # 2a. 非 fandom 页先用本地代码直接抓网页转正文（与 Jina 同格式）；拿不到或正文不够再走下面原来的 Jina
+            if self.config.LOCAL_READER and not fandom_api_url(item.url):
+                t = Timer()
+                try:
+                    content = await asyncio.to_thread(local_reader.read, item.url, self.config.LOCAL_READER_TIMEOUT,
+                                                      self.config.get_proxy_url_for_stage("extract"))
+                    problem = source_problem(content.split("Markdown Content:\n", 1)[-1])
+                except Exception as e:
+                    content, problem = "", f"{type(e).__name__}: {str(e)[:100]}"
+                if content and not problem:
+                    cleaned_content = self.cleaner.clean(content)
+                    save_cache(url_hash, "web", {"title": item.title, "url": item.url, "domain": item.domain,
+                                                 "content": cleaned_content, "source_type": "web",
+                                                 "extractor": "local-reader"}, title=item.title)
+                    source_stats.record("web_read", "local-reader", item.url, True, t.s, chars=len(cleaned_content))
+                    print(f"  📄 本地读取 {len(cleaned_content)} 字符（{t.s:.1f}s）: {item.url[:80]}")
+                    return (item, cleaned_content)
+                source_stats.record("web_read", "local-reader", item.url, False, t.s, reason=problem[:200])
+                print(f"    ↩️  本地读取失败（{problem}，{t.s:.1f}s），改用 Jina: {item.url[:80]}")
 
             # 2. 缓存未命中，提取内容（带重试）；耗时含限速等待和重试
             src = "fandom-api" if fandom_api_url(item.url) else "jina"
