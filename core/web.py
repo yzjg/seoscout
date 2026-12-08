@@ -152,6 +152,38 @@ async def _ask_gemini(prompt: str, extract: str, max_wait: int, log_file, rnd: i
 USAGE_LIMIT = "本轮停用: "  # _ask_gemini 失败原因的前缀（额度用完 / 未登录 / 人机验证）：本次运行后面的搜索/读取都不再问 Gemini
 
 # Gemini 说自己打不开链接时，后面常跟一段凭记忆编的"大纲"——这种不能当资料
+def _site_name() -> str:
+    """DATA_DIR 是 <meta>/<站>/articles 时取 <站>，否则取 DATA_DIR 目录名"""
+    import os
+    d = (Config.DATA_DIR or "").rstrip("/")
+    return os.path.basename(os.path.dirname(d)) if os.path.basename(d) == "articles" else os.path.basename(d) or "seoscout"
+
+
+def _feishu(message: str):
+    """飞书提醒（后台线程发，不阻塞搜索；最多 3 次、间隔 10s）。群号取环境变量 FEISHU_TARGET（建站总控传入），没有就只打日志。"""
+    import os, shutil, subprocess, threading
+    target = os.getenv("FEISHU_TARGET", "").strip()
+    bin_ = shutil.which("openclaw")
+    if not target or not bin_:
+        print(f"  （没有 FEISHU_TARGET / openclaw，飞书提醒只打日志）{message}")
+        return
+
+    def send():
+        for i in range(3):
+            try:
+                if subprocess.run([bin_, "message", "send", "--channel", "feishu", "--target", target, "--message", message],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60).returncode == 0:
+                    print("  📨 飞书提醒已发送")
+                    return
+            except Exception:
+                pass
+            if i < 2:
+                time.sleep(10)
+        print("  ⚠️ 飞书提醒发送失败（3 次）")
+
+    threading.Thread(target=send, daemon=True).start()
+
+
 GEMINI_REFUSAL_RE = re.compile(
     r"CANNOT_ACCESS|无法(直接)?(访问|打开|浏览|抓取|获取|读取)|不能(直接)?(访问|打开|浏览)|没有办法(访问|打开)|"
     r"can(no|')t (directly )?(access|browse|open)|unable to (access|browse|open)", re.I)
@@ -164,7 +196,9 @@ class Web:
     _search_fails = 0  # Gemini 搜索连续失败的关键词数（成功清零），到 GEMINI_SEARCH_MAX_CONSEC_FAILS（>0 时）就设 _search_off
     _search_off = ""   # 非空后本进程的搜索直接走 Serper（读取不受影响）
     _google_fails = 0  # Google 直搜页面出错连续次数（成功清零），到 GOOGLE_SEARCH_MAX_CONSEC_FAILS 就设 _google_off
-    _google_off = ""   # 非空后本进程不再 Google 直搜（人机验证 / 连续出错），直接走 Gemini / Serper
+    _google_off = ""   # 非空后本进程不再 Google 直搜（连续出错 / 人机验证暂停次数用完），直接走 Gemini / Serper
+    _google_paused_until = 0.0  # 人机验证 / 同意页后暂停到这个时间点；暂停期间关键词原地等，不掉到 Gemini / Serper
+    _google_pauses = 0          # 连续暂停次数（Google 直搜成功一次清零），超过 GOOGLE_SEARCH_MAX_PAUSES 才本轮停用
 
     def __init__(self):
         self.config = Config
@@ -295,20 +329,54 @@ class Web:
         """Google 直搜：google-search-browser/query.py 在常驻 Chrome 里开自己的后台 tab 打开 google.com/search，
         抽自然结果链接（排除 BLOCKED_DOMAINS 里的视频平台等，不够就翻第 2 页），页面出错时换新 tab 重试。
         拿到至少 GOOGLE_SEARCH_MIN_LINKS 条才返回，否则返回 [] 交给 Gemini / Serper。
-        跳到人机验证 / 同意页、或页面连续出错 GOOGLE_SEARCH_MAX_CONSEC_FAILS 次，本轮停用 Google 直搜。"""
+        跳到人机验证 / 同意页：暂停 GOOGLE_SEARCH_COOLDOWN 秒并飞书提醒人工过验证，到点自动重试（期间关键词原地等）；
+        连续暂停超过 GOOGLE_SEARCH_MAX_PAUSES 次、或页面连续出错 GOOGLE_SEARCH_MAX_CONSEC_FAILS 次，才本轮停用 Google 直搜。"""
+        while True:
+            await self._wait_google_pause()
+            items, captcha = await self._search_google_once(keyword)
+            if not captcha or Web._google_off:
+                return items
+
+    async def _wait_google_pause(self):
+        while not Web._google_off and time.time() < Web._google_paused_until:
+            await asyncio.sleep(min(15.0, max(0.5, Web._google_paused_until - time.time())))
+
+    def _pause_google(self, code: str, reason: str):
+        """人机验证 / 同意页：暂停一段时间（并发的多个关键词同时撞上只算一次），飞书提醒人工过验证。"""
+        cfg = self.config
+        if Web._google_off or time.time() < Web._google_paused_until:
+            return
+        Web._google_pauses += 1
+        if Web._google_pauses > cfg.GOOGLE_SEARCH_MAX_PAUSES:
+            Web._google_off = f"本轮停用: [{code}] 连续暂停 {cfg.GOOGLE_SEARCH_MAX_PAUSES} 次后仍是人机验证"
+            _feishu(f"seoscout 提醒（{_site_name()}）：Google 直搜连续 {cfg.GOOGLE_SEARCH_MAX_PAUSES} 次暂停后仍跳人机验证"
+                    f"（CDP {cfg.GOOGLE_SEARCH_CDP_PORT}），本次运行剩下的搜索改用 Gemini / Serper")
+            return
+        Web._google_paused_until = time.time() + cfg.GOOGLE_SEARCH_COOLDOWN
+        mins = cfg.GOOGLE_SEARCH_COOLDOWN / 60
+        print(f"  ⏸️  Google 直搜跳到 [{code}]，暂停 {mins:g} 分钟后自动重试（第 {Web._google_pauses}/{cfg.GOOGLE_SEARCH_MAX_PAUSES} 次）；"
+              f"期间关键词原地等，不改用 Serper")
+        _feishu(f"seoscout 提醒（{_site_name()}）：Google 直搜跳到人机验证页（CDP {cfg.GOOGLE_SEARCH_CDP_PORT}），"
+                f"暂停 {mins:g} 分钟后自动重试（第 {Web._google_pauses}/{cfg.GOOGLE_SEARCH_MAX_PAUSES} 次）。"
+                f"请在 {cfg.GOOGLE_SEARCH_CDP_PORT} 的 Chrome 里打开 google.com 搜一下，手动过验证；过了就接着用 Google 直搜")
+
+    async def _search_google_once(self, keyword: str) -> Tuple[List[WebItem], bool]:
+        """搜一次；返回 (链接, 是否撞人机验证/同意页)。撞验证时已设暂停，调用方等暂停结束后重试。"""
         import json
         cfg = self.config
         if Web._google_off:
-            return []
+            return [], False
         log_file = _gemini_log("google-search", keyword)
         payload = {"keyword": keyword, "cdp_port": cfg.GOOGLE_SEARCH_CDP_PORT, "pages": cfg.GOOGLE_SEARCH_PAGES,
                    "want": cfg.WEB_SEARCH_TOP_N, "attempts": cfg.GOOGLE_SEARCH_ATTEMPTS,
                    "exclude_domains": sorted(cfg.BLOCKED_DOMAINS)}
         async with self._google_sem:
             if Web._google_off:  # 排队期间已停用
-                return []
+                return [], False
+            if time.time() < Web._google_paused_until:  # 排队期间别的关键词撞了验证：回去等暂停结束
+                return [], True
             t = Timer()
-            reason, page_err, links = "", False, []
+            reason, page_err, links, captcha = "", False, [], False
             proc = None
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -320,9 +388,12 @@ class Web:
                     fh.write(err or b"")
                 result = json.loads(out.decode("utf-8", "replace").strip().splitlines()[-1])
                 if result.get("error"):
-                    reason, page_err = str(result["error"])[:200], True
+                    reason = str(result["error"])[:200]
                     if result.get("code") in ("captcha", "consent"):
-                        Web._google_off = f"本轮停用: [{result['code']}] {reason}"
+                        captcha = True
+                        self._pause_google(result["code"], reason)
+                    else:
+                        page_err = True
                 else:
                     links = [l for l in result.get("links") or []
                              if not is_blocked_domain(l.get("url", ""), cfg.BLOCKED_DOMAINS)][:cfg.WEB_SEARCH_TOP_N]
@@ -337,13 +408,17 @@ class Web:
                 reason, page_err = f"{type(e).__name__}: {e}"[:200], True
         if not reason:
             Web._google_fails = 0
+            Web._google_pauses = 0
             items = [WebItem(title=l.get("title") or self._title_from_url(l["url"]), url=l["url"],
                              domain=urlparse(l["url"]).netloc, snippet="", selected=True,
                              found_by="google", found_kw=keyword) for l in links]
             source_stats.record("web_search", "google", keyword, True, t.s, links=len(items))
             print(f"  🌐 Google 直搜 {keyword}: {len(items)} 条链接（{t.s:.1f}s）")
-            return items
+            return items, False
         source_stats.record("web_search", "google", keyword, False, t.s, reason=reason[:200])
+        if captcha and not Web._google_off:
+            print(f"  ⏸️  Google 直搜撞验证（{t.s:.1f}s），暂停结束后重试: {keyword}")
+            return [], True
         print(f"  ↩️  Google 直搜失败（{reason}，{t.s:.1f}s），改用 Gemini/Serper: {keyword} (log {log_file})")
         if page_err:  # 只有页面出错才计入熔断；关键词下全是视频链接不算 Google 坏了
             Web._google_fails += 1
@@ -351,7 +426,7 @@ class Web:
                 Web._google_off = f"本轮停用: Google 直搜连续出错 {Web._google_fails} 次"
         if Web._google_off:
             print(f"  ⛔ Google 直搜{Web._google_off}；后面的关键词直接用 Gemini / Serper")
-        return []
+        return [], False
 
     async def _search_gemini(self, keyword: str) -> List[WebItem]:
         """Gemini 网页端搜索：让 Gemini 在 Google 搜这个关键词、列出结果链接（gemini-browser/query.py，

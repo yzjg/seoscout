@@ -122,6 +122,8 @@ class Config:
     GOOGLE_SEARCH_CONCURRENCY = 2
     GOOGLE_SEARCH_TIMEOUT = 240
     GOOGLE_SEARCH_MAX_CONSEC_FAILS = 3
+    GOOGLE_SEARCH_COOLDOWN = 360
+    GOOGLE_SEARCH_MAX_PAUSES = 5
     GEMINI_WEB_MAX_WAIT = 600        # 单次等回答秒数
     GEMINI_WEB_TIMEOUT = 2400        # 整个 query.py 子进程的硬超时
     GEMINI_WEB_MAX_CONSEC_FAILS = 4  # 连续失败这么多次就本轮停用网页，全部走兜底
@@ -396,6 +398,8 @@ class Config:
         cls.GOOGLE_SEARCH_CONCURRENCY = int(os.getenv("GOOGLE_SEARCH_CONCURRENCY", "2"))
         cls.GOOGLE_SEARCH_TIMEOUT = int(os.getenv("GOOGLE_SEARCH_TIMEOUT", "240"))    # 单个关键词总时限（含重试）
         cls.GOOGLE_SEARCH_MAX_CONSEC_FAILS = int(os.getenv("GOOGLE_SEARCH_MAX_CONSEC_FAILS", "3"))  # 页面出错连续这么多次就本轮停用
+        cls.GOOGLE_SEARCH_COOLDOWN = int(os.getenv("GOOGLE_SEARCH_COOLDOWN", "360"))  # 跳人机验证后暂停几秒再重试（期间关键词原地等，飞书提醒人工过验证）
+        cls.GOOGLE_SEARCH_MAX_PAUSES = int(os.getenv("GOOGLE_SEARCH_MAX_PAUSES", "5"))  # 连续暂停超过这么多次仍是验证，才本轮停用 Google 直搜
         cls.GEMINI_WEB_SEARCH = os.getenv("GEMINI_WEB_SEARCH", "true").lower() == "true"
         cls.GEMINI_SEARCH_MIN_LINKS = int(os.getenv("GEMINI_SEARCH_MIN_LINKS", "3"))
         cls.GEMINI_SEARCH_MAX_LINKS = int(os.getenv("GEMINI_SEARCH_MAX_LINKS", "20"))
