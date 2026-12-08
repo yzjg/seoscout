@@ -195,7 +195,8 @@ class GoogleTranslator:
         title = next((p[1] for p in pieces if not isinstance(p, str) and p[0] == "meta"), "")
         left = self._title_keyword_left(title, translated.get(title, title))
         if left:
-            raise GoogleTranslateError(f"title keyword left in English: {left!r}")
+            # Reddit / OST / Boss Guide / Starter … 这类词在外语标题里常直接用英文，保留不翻，不再退回
+            print(f"  ℹ️  [{lang}] title keyword kept in English: {left!r}")
         out = []
         for piece in pieces:
             if isinstance(piece, str):
