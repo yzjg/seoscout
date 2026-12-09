@@ -87,7 +87,7 @@ class Config:
     TIKTOK_TIMEOUT = 30
     # 搜索先用已登录 TikTok 的常驻 Chrome 直接搜关键词（tiktok-search-browser/query.py），视频不够再走 Discover 页
     TIKTOK_BROWSER_SEARCH = True
-    TIKTOK_BROWSER_CDP_PORT = 9224
+    TIKTOK_BROWSER_CDP_PORTS = [9224, 9225]  # 两个已登录不同 TikTok 账号的常驻 Chrome，按关键词轮换；某个号撞每日搜索上限/未登录/验证就本轮只用另一个
     TIKTOK_BROWSER_SCRIPT = str(Path.home() / ".openclaw/skills/tiktok-search-browser/query.py")
     TIKTOK_BROWSER_CONCURRENCY = 2   # 同时开几个搜索 tab
     TIKTOK_BROWSER_TIMEOUT = 180     # 整个 query.py 子进程的硬超时
@@ -95,7 +95,7 @@ class Config:
 
     # 字幕优先走 Gemini 网页（gemini-browser/query.py），失败再回退 youtube_transcript_api
     GEMINI_TRANSCRIPT = True
-    GEMINI_CDP_PORT = 9225           # 9225 常驻 Chrome 登录的是 Gemini Ultra 账号（英文界面）
+    GEMINI_CDP_PORT = 9224           # 9224 常驻 Chrome 登录的是 YouTube 转写用的 Gemini 账号（原 9225 账号 11-30 起被 Google 限制）
     GEMINI_MODEL = "Auto"       # 写文章和翻译用，逗号分隔按优先级：query.py 选第一个能选上的，某次失败下次换下一个；空 = 页面当前默认
                                      # （9222 中文界面 Auto 显示为"自动"，query.py 视为同一个；该账号没有 Argon，用 Neon 兜底）
     GEMINI_TRANSCRIPT_MODEL = "Auto"  # YouTube 转写用，同上按优先级（Argon/Pro 只给摘要或无回答，Hydrogen 看不到视频）
@@ -361,7 +361,8 @@ class Config:
         cls.TIKTOK_DELAY = float(os.getenv("TIKTOK_DELAY", "0.5"))
         cls.TIKTOK_TIMEOUT = int(os.getenv("TIKTOK_TIMEOUT", "30"))
         cls.TIKTOK_BROWSER_SEARCH = os.getenv("TIKTOK_BROWSER_SEARCH", "true").lower() == "true"
-        cls.TIKTOK_BROWSER_CDP_PORT = int(os.getenv("TIKTOK_BROWSER_CDP_PORT", "9224"))
+        cls.TIKTOK_BROWSER_CDP_PORTS = [int(x) for x in os.getenv(
+            "TIKTOK_BROWSER_CDP_PORTS", os.getenv("TIKTOK_BROWSER_CDP_PORT", "9224,9225")).split(",") if x.strip()]
         cls.TIKTOK_BROWSER_SCRIPT = os.path.expanduser(os.getenv(
             "TIKTOK_BROWSER_SCRIPT", "~/.openclaw/skills/tiktok-search-browser/query.py"))
         cls.TIKTOK_BROWSER_CONCURRENCY = int(os.getenv("TIKTOK_BROWSER_CONCURRENCY", "2"))
@@ -369,7 +370,7 @@ class Config:
         cls.TIKTOK_BROWSER_MAX_CONSEC_FAILS = int(os.getenv("TIKTOK_BROWSER_MAX_CONSEC_FAILS", "3"))
 
         cls.GEMINI_TRANSCRIPT = os.getenv("GEMINI_TRANSCRIPT", "true").lower() == "true"
-        cls.GEMINI_CDP_PORT = int(os.getenv("GEMINI_CDP_PORT", "9225"))
+        cls.GEMINI_CDP_PORT = int(os.getenv("GEMINI_CDP_PORT", "9224"))
         cls.GEMINI_MODEL = os.getenv("GEMINI_MODEL", "Auto").strip()
         cls.GEMINI_WEB_CDP_PORT = int(os.getenv("GEMINI_WEB_CDP_PORT", "9222"))
         cls.GEMINI_TRANSCRIPT_MODEL = os.getenv("GEMINI_TRANSCRIPT_MODEL", "Auto").strip()

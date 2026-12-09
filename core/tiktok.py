@@ -9,10 +9,11 @@ tiktok.com/discover/<slug> 背后的公开接口（和 trends-miner/platforms/ti
 关键词的页优先 → 没有就试联想词的页 → 最后用主题名（游戏名）的页，从中挑：时长合适、带英文字幕、
 文案 / 话题标签里含主题名的视频，按与关键词的词重合度、播放量排序。
 
-TIKTOK_BROWSER_SEARCH 开着时，最前面先加一层：在已登录 TikTok 的常驻 Chrome（TIKTOK_BROWSER_CDP_PORT）里
+TIKTOK_BROWSER_SEARCH 开着时，最前面先加一层：在已登录 TikTok 的常驻 Chrome（TIKTOK_BROWSER_CDP_PORTS，每个端口一个账号，按关键词轮换）里
 用 tiktok-search-browser/query.py 直接搜关键词（新游戏 / 冷门游戏没有 Discover 页，但搜索能搜到），
 同样的筛选；凑够 TIKTOK_MAX_RESULTS 就不再走 Discover，不够或出错再走上面原来的 Discover 流程。
-未登录 / 人机验证 / 连续失败 TIKTOK_BROWSER_MAX_CONSEC_FAILS 次就本轮停用浏览器搜索。
+某个账号撞每日搜索上限 / 未登录 / 人机验证 / 连续失败 TIKTOK_BROWSER_MAX_CONSEC_FAILS 次就本轮停用该账号，
+所有账号都停用后才本轮停用浏览器搜索。
 
 提取：Discover 接口给的字幕 URL 两天左右就过期，所以提取时重新打开视频页，
 从 __UNIVERSAL_DATA_FOR_REHYDRATION__ 里拿最新的 subtitleInfos，下载英文 WebVTT 转成纯文本。
@@ -81,8 +82,10 @@ class TikTok:
     # 浏览器搜索的本轮状态（所有搜索线程共用）
     _browser_lock = threading.Lock()
     _browser_sem = None
-    _browser_fails = 0
-    _browser_off = ""
+    _browser_off = ""          # 所有账号都停用后的原因
+    _port_fails = {}           # 端口 -> 连续失败次数
+    _port_off = {}             # 端口 -> 本轮停用原因
+    _port_next = 0             # 轮换游标
 
     def __init__(self):
         self.config = Config
@@ -126,41 +129,74 @@ class TikTok:
         d = self._api(session, "/api/search/general/preview/", keyword=keyword)
         return list(dict.fromkeys(w for w in ((x.get("content") or "").strip() for x in d.get("sug_list") or []) if w))
 
+    def _next_port(self) -> Optional[int]:
+        """按关键词轮换下一个还能用的 TikTok 账号端口；都停用了返回 None。"""
+        ports = [p for p in self.config.TIKTOK_BROWSER_CDP_PORTS if p not in TikTok._port_off]
+        if not ports:
+            return None
+        port = ports[TikTok._port_next % len(ports)]
+        TikTok._port_next += 1
+        return port
+
     def _browser_search(self, keyword: str) -> Optional[List[Dict]]:
-        """已登录的常驻 Chrome 里搜关键词，返回视频列表（字段同 Discover）；没开 / 已停用 / 出错返回 None。"""
+        """已登录的常驻 Chrome 里搜关键词，返回视频列表（字段同 Discover）；没开 / 已停用 / 出错返回 None。
+
+        TIKTOK_BROWSER_CDP_PORTS 里每个端口是一个不同的 TikTok 账号，按关键词轮流用；
+        某个账号撞每日搜索上限 / 未登录 / 人机验证 / 连续失败到上限，就本轮停用这个账号，同一个关键词马上换下一个账号再搜。
+        """
         cfg = self.config
         if not cfg.TIKTOK_BROWSER_SEARCH or TikTok._browser_off:
             return None
         with TikTok._browser_lock:
             if TikTok._browser_sem is None:
                 TikTok._browser_sem = threading.Semaphore(max(1, cfg.TIKTOK_BROWSER_CONCURRENCY))
-        payload = json.dumps({"keyword": keyword, "cdp_port": cfg.TIKTOK_BROWSER_CDP_PORT}, ensure_ascii=False)
-        t0 = time.monotonic()
-        with TikTok._browser_sem:
-            if TikTok._browser_off:
+        tried = set()
+        while True:
+            with TikTok._browser_lock:
+                port = self._next_port()
+                if port in tried:  # 轮了一圈，剩下的账号这次都失败过
+                    port = next((p for p in cfg.TIKTOK_BROWSER_CDP_PORTS
+                                 if p not in TikTok._port_off and p not in tried), None)
+            if port is None or TikTok._browser_off:
                 return None
-            try:
-                p = subprocess.run([sys.executable, cfg.TIKTOK_BROWSER_SCRIPT], input=payload, capture_output=True,
-                                   text=True, timeout=cfg.TIKTOK_BROWSER_TIMEOUT)
-                out = json.loads((p.stdout or "").strip().splitlines()[-1]) if (p.stdout or "").strip() else {}
-            except subprocess.TimeoutExpired:
-                out = {"error": f"超时 {cfg.TIKTOK_BROWSER_TIMEOUT}s"}
-            except Exception as e:
-                out = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
-        dt = time.monotonic() - t0
-        if "items" in out:
-            TikTok._browser_fails = 0
-            print(f"    🌐 TikTok 浏览器搜索 {keyword}: {len(out['items'])} 个视频（{dt:.1f}s）")
-            return out["items"]
-        err = out.get("error") or f"query.py 没有输出（退出码 {p.returncode}）"
-        with TikTok._browser_lock:
-            TikTok._browser_fails += 1
-            if not TikTok._browser_off and (out.get("code") in ("login", "captcha")
-                                            or TikTok._browser_fails >= cfg.TIKTOK_BROWSER_MAX_CONSEC_FAILS):
-                TikTok._browser_off = f"本轮停用 TikTok 浏览器搜索: {err}"
-                print(f"  ⛔ {TikTok._browser_off}；剩下的关键词只走 Discover 页")
-        print(f"    ↩️  TikTok 浏览器搜索失败（{err}，{dt:.1f}s），改用 Discover 页: {keyword}")
-        return None
+            tried.add(port)
+            payload = json.dumps({"keyword": keyword, "cdp_port": port}, ensure_ascii=False)
+            t0 = time.monotonic()
+            p = None
+            with TikTok._browser_sem:
+                try:
+                    p = subprocess.run([sys.executable, cfg.TIKTOK_BROWSER_SCRIPT], input=payload, capture_output=True,
+                                       text=True, timeout=cfg.TIKTOK_BROWSER_TIMEOUT)
+                    out = json.loads((p.stdout or "").strip().splitlines()[-1]) if (p.stdout or "").strip() else {}
+                except subprocess.TimeoutExpired:
+                    out = {"error": f"超时 {cfg.TIKTOK_BROWSER_TIMEOUT}s"}
+                except Exception as e:
+                    out = {"error": f"{type(e).__name__}: {str(e)[:120]}"}
+            dt = time.monotonic() - t0
+            if "items" in out:
+                with TikTok._browser_lock:
+                    TikTok._port_fails[port] = 0
+                print(f"    🌐 TikTok 浏览器搜索 {keyword}（{port}）: {len(out['items'])} 个视频（{dt:.1f}s）")
+                return out["items"]
+            err = out.get("error") or f"query.py 没有输出（退出码 {p.returncode if p else '?'}）"
+            with TikTok._browser_lock:
+                TikTok._port_fails[port] = TikTok._port_fails.get(port, 0) + 1
+                if port not in TikTok._port_off and (
+                        out.get("code") in ("login", "captcha") or "maximum number of searched" in err
+                        or TikTok._port_fails[port] >= cfg.TIKTOK_BROWSER_MAX_CONSEC_FAILS):
+                    TikTok._port_off[port] = err
+                    left = [x for x in cfg.TIKTOK_BROWSER_CDP_PORTS if x not in TikTok._port_off]
+                    print(f"  ⛔ 本轮停用 TikTok 账号 {port}: {err}；" + (f"改用 {left}" if left else "没有可用账号了"))
+                    if not left and not TikTok._browser_off:
+                        TikTok._browser_off = "本轮停用 TikTok 浏览器搜索: " + "；".join(
+                            f"{k}: {v}" for k, v in TikTok._port_off.items())
+                        print(f"  ⛔ {TikTok._browser_off}；剩下的关键词只走 Discover 页")
+            print(f"    ↩️  TikTok 浏览器搜索失败（{port}: {err}，{dt:.1f}s）: {keyword}")
+            with TikTok._browser_lock:
+                more = [x for x in cfg.TIKTOK_BROWSER_CDP_PORTS if x not in TikTok._port_off and x not in tried]
+            if not more:
+                print(f"    ↩️  改用 Discover 页: {keyword}")
+                return None
 
     # ---------- 搜索 ----------
     @staticmethod
@@ -177,7 +213,11 @@ class TikTok:
         if topic.startswith("the "):          # "The District Games" 也认 "district games"
             forms |= {topic[4:], topic[4:].replace(" ", "")}
         squashed = text.replace(" ", "")
-        return any(f in text for f in forms if " " in f) or any(f in squashed for f in forms if " " not in f)
+        if any(f in text for f in forms if " " in f) or any(f in squashed for f in forms if " " not in f):
+            return True
+        # 主题名每个词都在文案里出现也算（"LEGO Odyssey" 认 "LEGO Fortnite Odyssey"）
+        words = [w for w in topic.split() if w != "the"]
+        return len(words) > 1 and set(words) <= set(text.split())
 
     def _usable(self, v: Dict) -> bool:
         vid = v.get("video") or {}

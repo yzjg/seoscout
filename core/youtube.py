@@ -301,13 +301,16 @@ class YouTube:
 
         topic_lower = _norm(topic_name)
         topic_nospace = topic_lower.replace(' ', '')
+        topic_words = {w for w in topic_lower.split() if w != 'the'}
         kept = []
         filtered_out = []
 
         for v in videos:
             title = v.get('title', '')
             title_lower = _norm(title)
-            if topic_lower in title_lower or topic_nospace in title_lower:
+            # 主题名每个词都在标题里出现也算，不要求连续（"LEGO Odyssey" 认 "LEGO Fortnite Odyssey ..."）
+            if (topic_lower in title_lower or topic_nospace in title_lower
+                    or (len(topic_words) > 1 and topic_words <= set(title_lower.split()))):
                 kept.append(v)
             else:
                 filtered_out.append(v)
