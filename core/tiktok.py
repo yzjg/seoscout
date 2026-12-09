@@ -20,7 +20,10 @@ TIKTOK_BROWSER_SEARCH 开着时，最前面先加一层：在已登录 TikTok �
 """
 
 import asyncio
+import contextlib
+import fcntl
 import json
+import os
 import re
 import subprocess
 import sys
@@ -138,6 +141,32 @@ class TikTok:
         TikTok._port_next += 1
         return port
 
+    @contextlib.contextmanager
+    def _port_turn(self, port: int, keyword: str):
+        """跨进程排队：拿到这个端口的文件锁才搜，并保证和上一次搜索（任何站）至少隔 TIKTOK_BROWSER_MIN_INTERVAL 秒。"""
+        cfg = self.config
+        os.makedirs(cfg.TIKTOK_BROWSER_LOCK_DIR, exist_ok=True)
+        path = os.path.join(cfg.TIKTOK_BROWSER_LOCK_DIR, f"port-{port}.lock")
+        with open(path, "a+") as f:
+            t0 = time.monotonic()
+            fcntl.flock(f, fcntl.LOCK_EX)
+            try:
+                waited = time.monotonic() - t0
+                f.seek(0)
+                try:
+                    last = float(f.read().strip() or 0)
+                except ValueError:
+                    last = 0.0
+                gap = cfg.TIKTOK_BROWSER_MIN_INTERVAL - (time.time() - last)
+                if gap > 0:
+                    time.sleep(gap)
+                if waited + max(gap, 0) > 30:
+                    print(f"    ⏳ TikTok 账号 {port} 排队 {waited + max(gap, 0):.0f}s 后开始搜索: {keyword}")
+                yield
+            finally:
+                f.seek(0); f.truncate(); f.write(str(time.time())); f.flush()
+                fcntl.flock(f, fcntl.LOCK_UN)
+
     def _browser_search(self, keyword: str) -> Optional[List[Dict]]:
         """已登录的常驻 Chrome 里搜关键词，返回视频列表（字段同 Discover）；没开 / 已停用 / 出错返回 None。
 
@@ -161,9 +190,11 @@ class TikTok:
                 return None
             tried.add(port)
             payload = json.dumps({"keyword": keyword, "cdp_port": port}, ensure_ascii=False)
-            t0 = time.monotonic()
             p = None
-            with TikTok._browser_sem:
+            with TikTok._browser_sem, self._port_turn(port, keyword):
+                if TikTok._browser_off or port in TikTok._port_off:  # 排队期间被停用
+                    continue
+                t0 = time.monotonic()
                 try:
                     p = subprocess.run([sys.executable, cfg.TIKTOK_BROWSER_SCRIPT], input=payload, capture_output=True,
                                        text=True, timeout=cfg.TIKTOK_BROWSER_TIMEOUT)

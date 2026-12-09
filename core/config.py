@@ -92,6 +92,9 @@ class Config:
     TIKTOK_BROWSER_CONCURRENCY = 2   # 同时开几个搜索 tab
     TIKTOK_BROWSER_TIMEOUT = 180     # 整个 query.py 子进程的硬超时
     TIKTOK_BROWSER_MAX_CONSEC_FAILS = 3  # 连续失败这么多次（或未登录/人机验证）就本轮停用，全走 Discover
+    # 跨站排队：同一个 TikTok 账号（端口）同一时刻只跑一个搜索（所有 seoscout 进程共用文件锁），两次搜索之间至少隔这么多秒
+    TIKTOK_BROWSER_MIN_INTERVAL = 5
+    TIKTOK_BROWSER_LOCK_DIR = str(Path(__file__).resolve().parent.parent / "tmp" / "tiktok-locks")
 
     # 字幕优先走 Gemini 网页（gemini-browser/query.py），失败再回退 youtube_transcript_api
     GEMINI_TRANSCRIPT = True
@@ -368,6 +371,9 @@ class Config:
         cls.TIKTOK_BROWSER_CONCURRENCY = int(os.getenv("TIKTOK_BROWSER_CONCURRENCY", "2"))
         cls.TIKTOK_BROWSER_TIMEOUT = int(os.getenv("TIKTOK_BROWSER_TIMEOUT", "180"))
         cls.TIKTOK_BROWSER_MAX_CONSEC_FAILS = int(os.getenv("TIKTOK_BROWSER_MAX_CONSEC_FAILS", "3"))
+        cls.TIKTOK_BROWSER_MIN_INTERVAL = float(os.getenv("TIKTOK_BROWSER_MIN_INTERVAL", "5"))
+        cls.TIKTOK_BROWSER_LOCK_DIR = os.path.expanduser(os.getenv(
+            "TIKTOK_BROWSER_LOCK_DIR", str(Path(__file__).resolve().parent.parent / "tmp" / "tiktok-locks")))
 
         cls.GEMINI_TRANSCRIPT = os.getenv("GEMINI_TRANSCRIPT", "true").lower() == "true"
         cls.GEMINI_CDP_PORT = int(os.getenv("GEMINI_CDP_PORT", "9224"))
