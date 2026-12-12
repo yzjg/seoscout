@@ -9,6 +9,7 @@ import os
 import subprocess
 import json
 import re
+import threading
 from typing import List, Dict, Tuple
 from youtube_transcript_api import YouTubeTranscriptApi
 import requests
@@ -28,6 +29,27 @@ class YouTube:
     _gemini_lock = None
     _gemini_fails = 0  # Gemini 转写连续失败次数（成功清零），到 GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS 就设 _gemini_off
     _gemini_off = ""   # 非空后本进程剩下的视频不再问 Gemini，直接走字幕接口
+    # 字幕接口熔断，"list"=查有没有字幕、"fetch"=取字幕正文，分开算（实测 list 常常能通而 fetch 被封）
+    _api_blocks = {"list": 0, "fetch": 0}  # 连续被封的视频数（订阅节点/免费代理/直连全走完仍是封禁类错误才算；连得通就清零）
+    _api_off = {"list": "", "fetch": ""}   # 非空后本进程剩下的视频不再调这一步（查字幕按"有"处理，取字幕直接返回空）
+    _api_lock = threading.Lock()
+    # 出口 IP 被封/连接被掐：换节点也大概率一样
+    BLOCK_ERRORS = ("RequestBlocked", "IpBlocked", "SSLError", "ProxyError", "ConnectionError")
+
+    def _api_ok(self, kind: str):
+        with YouTube._api_lock:
+            YouTube._api_blocks[kind] = 0
+
+    def _api_blocked(self, kind: str, video_id: str, name: str):
+        limit = self.config.YT_API_MAX_CONSEC_BLOCKS
+        with YouTube._api_lock:
+            YouTube._api_blocks[kind] += 1
+            if limit <= 0 or YouTube._api_off[kind] or YouTube._api_blocks[kind] < limit:
+                return
+            what = "查字幕" if kind == "list" else "取字幕"
+            YouTube._api_off[kind] = f"字幕接口{what}连续 {YouTube._api_blocks[kind]} 个视频被封（最后一个 {video_id}: {name}）"
+        tail = "剩下的视频按有字幕处理" if kind == "list" else "剩下的视频只靠 Gemini 转写"
+        print(f"  ⛔ {YouTube._api_off[kind]}；本轮不再{what}，{tail}")
 
     def __init__(self):
         self.config = Config
@@ -451,7 +473,11 @@ class YouTube:
                 }, title=item.title)
                 return (item, content)
 
-            # 3. Gemini 失败，回退 youtube_transcript_api
+            # 3. Gemini 失败，回退 youtube_transcript_api（已熔断就不再试）
+            if YouTube._api_off["fetch"]:
+                source_stats.record("yt_transcript", "youtube-transcript-api", item.video_id, False, 0,
+                                    reason=f"已熔断跳过：{YouTube._api_off['fetch']}")
+                return (item, "")
             t = Timer()
             self._via.pop(item.video_id, None)
             for attempt in range(self.config.YOUTUBE_RETRIES):
@@ -656,25 +682,36 @@ class YouTube:
         先轮流试免费代理，再直连。"""
         def op(api):
             return "yes" if list(api.list(video_id)) else ""
+        if YouTube._api_off["list"]:  # 熔断后不再查，按有字幕处理（同查不出来）
+            return None
         use_tunnel = self.config.use_proxy_for_stage("extract") and self.config.get_proxy_url_for_stage("extract")
         if not use_tunnel:
             r = self._via_sub(video_id, op, what="查到字幕")
             if r is not None:
+                self._api_ok("list")
                 return bool(r)
         if not use_tunnel and free_proxy_pool.enabled():
             r = self._via_free_proxy(video_id, op, what="查到字幕")
             if r is not None:
+                self._api_ok("list")
                 return bool(r)
         try:
             if use_tunnel:
                 session = requests.Session()
                 session.proxies.update({"http": use_tunnel, "https": use_tunnel})
-                return bool(op(YouTubeTranscriptApi(http_client=session)))
-            return bool(op(YouTubeTranscriptApi()))
+                r = bool(op(YouTubeTranscriptApi(http_client=session)))
+            else:
+                r = bool(op(YouTubeTranscriptApi()))
+            self._api_ok("list")
+            return r
         except Exception as e:
-            if type(e).__name__ in self.NO_RETRY_ERRORS:
+            name = type(e).__name__
+            if name in self.NO_RETRY_ERRORS:
+                self._api_ok("list")
                 return False
-            print(f"    ⚠️ {video_id}: 直连查字幕失败 {type(e).__name__}，先当作有字幕")
+            print(f"    ⚠️ {video_id}: 直连查字幕失败 {name}，先当作有字幕")
+            if name in self.BLOCK_ERRORS:
+                self._api_blocked("list", video_id, name)
             return None
 
     async def _keep_captioned(self, keyword: str, videos: List[Dict]) -> List[Dict]:
@@ -716,6 +753,8 @@ class YouTube:
         """
         import time, random
 
+        if YouTube._api_off["fetch"]:
+            return ""
         use_proxy = self.config.use_proxy_for_stage("extract") and self.config.get_proxy_url_for_stage("extract")
         max_retries = self.config.YOUTUBE_RETRIES
 
@@ -723,10 +762,12 @@ class YouTube:
         if not use_proxy:
             content = self._via_sub(video_id, lambda api: self._fetch_text(api, video_id))
             if content is not None:
+                self._api_ok("fetch")
                 return content
         if not use_proxy and free_proxy_pool.enabled():
             content = self._get_transcript_free_proxy(video_id)
             if content is not None:
+                self._api_ok("fetch")
                 return content
 
         for attempt in range(max_retries):
@@ -749,15 +790,19 @@ class YouTube:
                 languages = ['zh-Hans', 'zh', 'en']
                 try:
                     fetched_transcript = api.fetch(video_id, languages=languages)
-                    return " ".join([snippet.text for snippet in fetched_transcript])
                 except Exception as e:
                     # 如果指定语言失败，尝试获取任何可用字幕
                     fetched_transcript = api.fetch(video_id)
-                    return " ".join([snippet.text for snippet in fetched_transcript])
+                self._api_ok("fetch")
+                return " ".join([snippet.text for snippet in fetched_transcript])
 
             except Exception as e:
                 error_name = type(e).__name__
                 is_ip_blocked = error_name in ("RequestBlocked", "IpBlocked", "SSLError", "ProxyError")
+                if error_name in self.NO_RETRY_ERRORS:
+                    self._api_ok("fetch")  # 连得通，只是视频本身没字幕
+                elif error_name in self.BLOCK_ERRORS and not (use_proxy and attempt < max_retries - 1):
+                    self._api_blocked("fetch", video_id, error_name)
 
                 if is_ip_blocked and use_proxy and attempt < max_retries - 1:
                     # IP 被封，换 IP 重试

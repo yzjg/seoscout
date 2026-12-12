@@ -70,6 +70,7 @@ class Config:
     YOUTUBE_SEARCH_WORKERS = 10
     YOUTUBE_EXTRACT_WORKERS = 15
     YOUTUBE_RETRIES = 3
+    YT_API_MAX_CONSEC_BLOCKS = 5  # 字幕接口连续被封（IpBlocked/SSLError 等）这么多个视频就本轮停用，剩下的不再试；0 = 不熔断
     YOUTUBE_TIMEOUT = 180
 
     # ============================================================
@@ -334,6 +335,7 @@ class Config:
         cls.YOUTUBE_SEARCH_WORKERS = int(os.getenv("YOUTUBE_SEARCH_WORKERS", "10"))
         cls.YOUTUBE_EXTRACT_WORKERS = int(os.getenv("YOUTUBE_TRANSCRIPT_WORKERS", "15"))
         cls.YOUTUBE_RETRIES = int(os.getenv("YOUTUBE_TRANSCRIPT_RETRIES", "3"))
+        cls.YT_API_MAX_CONSEC_BLOCKS = int(os.getenv("YT_API_MAX_CONSEC_BLOCKS", "5"))
         # 免费代理池（只给 youtube_transcript_api 用；空 = 不用）
         cls.FREE_PROXY_LIST_URL = os.getenv("FREE_PROXY_LIST_URL", "").strip()
         cls.FREE_PROXY_KEEP = int(os.getenv("FREE_PROXY_KEEP", "100"))          # 测通后留几个
