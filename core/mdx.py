@@ -6,8 +6,8 @@ Article bodies are plain Markdown (no JSX components), but MDX 3 parses
 `{...}` as JS expressions and `<x` as JSX tags, so LLM prose like
 "{he sneezed}" or "<5 seconds" fails `next build`.
 
-- escape_mdx_body(text): turns bare `{` `}` into `\\{` `\\}` and `<` followed by a
-  non-space into `\\<`, outside the `export const metadata = {...}` block,
+- escape_mdx_body(text): turns bare `{` `}` into `\\{` `\\}` and every bare `<` into `\\<`
+  (`< ` breaks the build too: "| < | Climb stairs |"), outside the `export const metadata = {...}` block,
   fenced code blocks and inline code. Already-escaped characters stay as is.
 - find_mdx_issues(text): line numbers (1-based) that still have such characters.
 
@@ -21,7 +21,7 @@ from pathlib import Path
 
 _INLINE_CODE_RE = re.compile(r"(`+)(.+?)\1")
 _BRACE_RE = re.compile(r"(?<!\\)([{}])")
-_LT_RE = re.compile(r"(?<!\\)<(?=\S)")
+_LT_RE = re.compile(r"(?<!\\)<")
 
 
 _METADATA_START_RE = re.compile(r"^[ \t]*export const metadata = \{", re.M)
