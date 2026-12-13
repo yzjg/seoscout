@@ -64,6 +64,11 @@ _EN_STOPWORDS = frozenset(("the", "and", "with", "for", "that", "this", "you", "
                            "from", "when", "which", "have"))
 
 
+# *italic* (not **bold** or a "* " list bullet) and "…" “…” „…“ «…» 「…」 spans
+_TITLE_SPAN_RE = re.compile(r"(?<![*\w])\*(?=[^\s*])[^*\n]+?(?<=[^\s*])\*(?![*\w])"
+                            r"|\"[^\"\n]{1,80}\"|“[^”\n]{1,80}”|„[^“”\n]{1,80}[“”]|«[^»\n]{1,80}»|「[^」\n]{1,80}」")
+
+
 def _body(text: str) -> str:
     m = _METADATA_RE.match(text or "")
     return (text or "")[m.end():] if m else (text or "")
@@ -85,7 +90,10 @@ def english_paragraphs(text: str) -> Tuple[int, int]:
         if len(block) < 200 or block.startswith(("|", "#", "```")):
             continue
         total += 1
-        words = re.findall(r"[a-zà-ÿ]+", block.lower())
+        # Work titles stay English in every language (*The Haves and the Have Nots*, "Southside with You"),
+        # so italic and quoted spans are not counted
+        prose = _TITLE_SPAN_RE.sub(" ", block)
+        words = re.findall(r"[a-zà-ÿ]+", prose.lower())
         hits = [w for w in words if w in _EN_STOPWORDS]
         if len(words) >= 30 and len(set(hits)) >= 3 and len(hits) / len(words) > 0.12:
             english += 1
@@ -420,7 +428,7 @@ class LLMClient:
         except OSError:
             pass
         try:
-            result = json.loads(out.decode("utf-8", "replace").strip().splitlines()[-1])
+            result = json.loads(out.decode("utf-8", "replace").strip().split("\n")[-1])
         except Exception:
             print(f"  ❌ {ch.title} output not JSON for {label} (log {log_file})")
             return None

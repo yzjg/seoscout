@@ -139,7 +139,7 @@ async def _ask_gemini(prompt: str, extract: str, max_wait: int, log_file, rnd: i
     with open(log_file, "ab") as fh:
         fh.write(f"=== round {rnd}\n".encode() + (err or b""))
     try:
-        result = json.loads(out.decode("utf-8", "replace").strip().splitlines()[-1])
+        result = json.loads(out.decode("utf-8", "replace").strip().split("\n")[-1])
     except Exception:
         return None, "输出不是 JSON"
     if result.get("error"):
@@ -386,7 +386,7 @@ class Web:
                                                   timeout=cfg.GOOGLE_SEARCH_TIMEOUT)
                 with open(log_file, "ab") as fh:
                     fh.write(err or b"")
-                result = json.loads(out.decode("utf-8", "replace").strip().splitlines()[-1])
+                result = json.loads(out.decode("utf-8", "replace").strip().split("\n")[-1])
                 if result.get("error"):
                     reason = str(result["error"])[:200]
                     if result.get("code") in ("captcha", "consent"):

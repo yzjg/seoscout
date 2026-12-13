@@ -198,7 +198,7 @@ class TikTok:
                 try:
                     p = subprocess.run([sys.executable, cfg.TIKTOK_BROWSER_SCRIPT], input=payload, capture_output=True,
                                        text=True, timeout=cfg.TIKTOK_BROWSER_TIMEOUT)
-                    out = json.loads((p.stdout or "").strip().splitlines()[-1]) if (p.stdout or "").strip() else {}
+                    out = json.loads((p.stdout or "").strip().split("\n")[-1]) if (p.stdout or "").strip() else {}
                 except subprocess.TimeoutExpired:
                     out = {"error": f"超时 {cfg.TIKTOK_BROWSER_TIMEOUT}s"}
                 except Exception as e:

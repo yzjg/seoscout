@@ -577,7 +577,7 @@ class YouTube:
                 return ""
 
         try:
-            result = json.loads(stdout.decode().strip().splitlines()[-1])
+            result = json.loads(stdout.decode().strip().split("\n")[-1])
         except Exception:
             print(f"    ⚠️ {item.video_id}: Gemini 输出无法解析，改用原字幕接口")
             item._gemini_reason = "输出无法解析"
