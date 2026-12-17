@@ -9,6 +9,9 @@ Article bodies are plain Markdown (no JSX components), but MDX 3 parses
 - escape_mdx_body(text): turns bare `{` `}` into `\\{` `\\}` and every bare `<` into `\\<`
   (`< ` breaks the build too: "| < | Climb stairs |"), outside the `export const metadata = {...}` block,
   fenced code blocks and inline code. Already-escaped characters stay as is.
+  HTML links `<a href="U">T</a>` (also already escaped / spaced by translation) become `[T](U)`, or
+  plain T when U is not http(s). A `<` glued to a bare URL becomes `&lt;`: GFM autolink swallows the
+  backslash of `\\<` as part of the URL, so the escape is lost and the build fails.
 - find_mdx_issues(text): line numbers (1-based) that still have such characters.
 
 CLI (used by website_create merge step):
@@ -22,6 +25,8 @@ from pathlib import Path
 _INLINE_CODE_RE = re.compile(r"(`+)(.+?)\1")
 _BRACE_RE = re.compile(r"(?<!\\)([{}])")
 _LT_RE = re.compile(r"(?<!\\)<")
+_A_TAG_RE = re.compile(r"""\\?<\s*a\s[^<>]*?href\s*=\s*["']\s*([^"'<>\s]*)\s*["'][^<>]*>(.*?)(?:\\?<\s*)?\\?<\s*/\s*a\s*>""", re.I)
+_URL_LT_RE = re.compile(r"((?:https?://|www\.)[^\s<]*?)\\?<", re.I)
 
 
 _METADATA_START_RE = re.compile(r"^[ \t]*export const metadata = \{", re.M)
@@ -59,13 +64,22 @@ def _map_outside_inline_code(line: str, fn) -> str:
     return "".join(out)
 
 
+def _link_to_markdown(m) -> str:
+    url, label = m.group(1), m.group(2).strip()
+    if re.match(r"https?://", url, re.I) and label and not re.search(r"[\[\]()]", label + url):
+        return f"[{label}]({url})"
+    return label
+
+
 def _escape_segment(s: str) -> str:
+    s = _A_TAG_RE.sub(_link_to_markdown, s)
+    s = _URL_LT_RE.sub(r"\1&lt;", s)
     s = _BRACE_RE.sub(r"\\\1", s)
     return _LT_RE.sub(r"\\<", s)
 
 
 def _has_issue(s: str) -> bool:
-    return bool(_BRACE_RE.search(s) or _LT_RE.search(s))
+    return bool(_BRACE_RE.search(s) or _LT_RE.search(s) or _URL_LT_RE.search(s))
 
 
 def _body_lines(text: str):
