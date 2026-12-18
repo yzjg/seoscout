@@ -7,8 +7,9 @@ This module gets them back from the raw long-tail files next to 关键词.json
 1. Deterministic: normalize every raw query (lowercase, drop punctuation / "roblox" / the game
    name and its acronym / years / filler words, singularize, ignore word order) and match it to the
    keyword with the same normalized form — spelling, plural and word-order variants.
-2. claude -p (claude-dispatch/claude-p.sh, 3 tries + account switching): picks same-intent queries
-   from the rest of the pool (true synonyms) and adds up to 4 common synonym phrasings.
+2. LLM_PROVIDER: api → the OpenAI-compatible API in .env (LLM_API_*, e.g. iFlytek Spark), JSON asked for in
+   the prompt; claude_cli → claude -p (claude-dispatch/claude-p.sh, account switching). 3 tries either way:
+   picks same-intent queries from the rest of the pool (true synonyms) and adds up to 4 common synonym phrasings.
    If it still fails, raise — never fill in made-up output.
 
 Result is cached in <meta dir>/关键词变体.json, rebuilt when the raw files or the keyword list change.
@@ -115,6 +116,31 @@ def _fingerprint(meta_dir: str) -> str:
     return h.hexdigest()
 
 
+def _call_api(prompt: str) -> str:
+    """One answer from LLM_PROVIDER=api (reuses LLMClient._generate_api: its retries, timeout and .env settings).
+    build_variants runs inside run_generate's event loop, so the request gets its own loop in a worker thread."""
+    import asyncio
+    import concurrent.futures
+    import aiohttp
+    from .llm_client import LLMClient
+
+    async def go():
+        async with aiohttp.ClientSession() as s:
+            # 关掉深度思考：spark-x2.6 默认先推理，70 个词的同义词判断会把 24576 token 全花在推理上、正文为空
+            return await LLMClient(web=[])._generate_api(s, prompt, {"keyword": "keyword-variants"}, "keyword-variants",
+                                                         extra={"thinking": {"type": "disabled"}})
+    with concurrent.futures.ThreadPoolExecutor(1) as ex:
+        return ex.submit(lambda: asyncio.run(go())).result() or ""
+
+
+def _parse_items(text: str):
+    """items from a JSON answer that may be wrapped in ```json fences or a line of prose."""
+    t = text.strip()
+    t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t)
+    i, j = t.find("{"), t.rfind("}")
+    return json.loads(t[i:j + 1] if i >= 0 and j > i else t)["items"]
+
+
 def _ask_claude(topic, entries, pool, raw_dir, template_path):
     kw_lines = "\n".join(f"- {e['category'] or 'general'}: {e['keyword']}" for e in entries)
     pool_lines = "\n".join(f"- {q}" + (f" (volume {v})" if v else "") for q, v in
@@ -122,8 +148,33 @@ def _ask_claude(topic, entries, pool, raw_dir, template_path):
     prompt = (Path(template_path).read_text(encoding="utf-8")
               .replace("{topic}", topic).replace("{keywords}", kw_lines).replace("{pool}", pool_lines))
     os.makedirs(raw_dir, exist_ok=True)
+    from .config import Config
+    use_api = Config.LLM_PROVIDER == "api"
+    who = f"{Config.LLM_MODEL} API" if use_api else "claude -p"
+    if use_api:
+        prompt += ("\n\n## Output format\n\nReturn ONLY one JSON object (no prose, no code fence) that matches this "
+                   f"JSON Schema:\n{SCHEMA}\n")
     why = ""
     for attempt in range(1, 4):
+        if use_api:
+            text = _call_api(prompt)
+            Path(raw_dir, f"api-answer-{attempt}.txt").write_text(text, encoding="utf-8")
+            if not text.strip():
+                why = "API 没有返回内容（已内部重试）"
+                print(f"  ⚠️  同义词结果校验不通过（{attempt}/3）：{why}")
+                continue
+            try:
+                items = _parse_items(text)
+            except (ValueError, KeyError, TypeError) as e:
+                why = f"输出不是合法 JSON：{e}"
+            else:
+                got = [it["keyword"] for it in items if isinstance(it, dict) and "keyword" in it]
+                missing = [e["keyword"] for e in entries if e["keyword"] not in got]
+                if not missing:
+                    return items
+                why = f"缺少 {len(missing)} 个关键词：{missing[:5]}"
+            print(f"  ⚠️  同义词结果校验不通过（{attempt}/3）：{why}")
+            continue
         r = subprocess.run(["bash", CLAUDE_P_SH, "--model", "claude-sonnet-5-5", "--effort", "medium",
                             "--raw-dir", raw_dir, "--json-schema", SCHEMA],
                            input=prompt, capture_output=True, text=True, timeout=3600)
@@ -142,7 +193,7 @@ def _ask_claude(topic, entries, pool, raw_dir, template_path):
                 return items
             why = f"缺少 {len(missing)} 个关键词：{missing[:5]}"
         print(f"  ⚠️  同义词结果校验不通过（{attempt}/3）：{why}")
-    raise RuntimeError(f"claude -p 同义词结果 3 次都过不了校验：{why}")
+    raise RuntimeError(f"{who} 同义词结果 3 次都过不了校验：{why}")
 
 
 def build_variants(meta_dir: str, entries, topic: str, raw_dir: str, template_path: str) -> dict:
@@ -190,7 +241,9 @@ def build_variants(meta_dir: str, entries, topic: str, raw_dir: str, template_pa
     kw_clean = {_clean(kw) for kws in by_key.values() for kw in kws}
     taken |= {q for v in cached.values() for q in v.get("variants", [])}  # already given to cached keywords
     rest = {q: v for q, v in pool.items() if q not in taken and _clean(q) not in kw_clean}
-    print(f"  🔤 同义写法 2/2 claude -p 判断同义词：{len(keywords)} 个关键词，候选 {len(rest)} 条 ...")
+    from .config import Config
+    who = f"{Config.LLM_MODEL} API" if Config.LLM_PROVIDER == "api" else "claude -p"
+    print(f"  🔤 同义写法 2/2 {who} 判断同义词：{len(keywords)} 个关键词，候选 {len(rest)} 条 ...")
     items = _ask_claude(topic, entries, rest, raw_dir, template_path)
     picked, dropped = set(), []
     ai = {}

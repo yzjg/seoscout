@@ -481,7 +481,9 @@ class LLMClient:
             return False
 
     async def _generate_api(self, session: aiohttp.ClientSession, prompt: str,
-                            meta: Optional[Dict], label: str) -> Optional[str]:
+                            meta: Optional[Dict], label: str, extra: Optional[Dict] = None) -> Optional[str]:
+        """extra: more request fields, e.g. {"thinking": {"type": "disabled"}} (reasoning models such as
+        spark-x2.6 otherwise can spend all of max_tokens on reasoning and return empty content)."""
         for attempt in range(self.retry_attempts):
             try:
                 async with session.post(
@@ -495,6 +497,7 @@ class LLMClient:
                             {"role": "user", "content": prompt},
                         ],
                         "stream": False,
+                        **(extra or {}),
                     },
                     headers=self.headers,
                     timeout=aiohttp.ClientTimeout(total=self.timeout_seconds),
