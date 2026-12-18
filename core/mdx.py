@@ -12,6 +12,8 @@ Article bodies are plain Markdown (no JSX components), but MDX 3 parses
   HTML links `<a href="U">T</a>` (also already escaped / spaced by translation) become `[T](U)`, or
   plain T when U is not http(s). A `<` glued to a bare URL becomes `&lt;`: GFM autolink swallows the
   backslash of `\\<` as part of the URL, so the escape is lost and the build fails.
+  It also puts a blank line between the closing `}` of the metadata block and the body (glued body
+  text breaks the build: "Could not parse import/exports with acorn").
 - find_mdx_issues(text): line numbers (1-based) that still have such characters.
 
 CLI (used by website_create merge step):
@@ -100,17 +102,31 @@ def _body_lines(text: str):
         yield i, line, code
 
 
+def _needs_blank_after_metadata(lines: list) -> int:
+    """Index of the first body line when it sits right under the closing `}` of the metadata block.
+    Without a blank line MDX parses that paragraph as part of the export and the build fails with
+    "Could not parse import/exports with acorn" (12-17 spikeevolved.shop emotes). Else None."""
+    start = _body_start(lines)
+    if start and start < len(lines) and lines[start].strip():
+        return start
+    return None
+
+
 def escape_mdx_body(text: str) -> str:
     lines = []
     for _, line, in_code in _body_lines(text):
         lines.append(line if in_code else _map_outside_inline_code(line, _escape_segment))
+    i = _needs_blank_after_metadata(lines)
+    if i is not None:
+        lines.insert(i, "")
     return "\n".join(lines)
 
 
 def find_mdx_issues(text: str) -> list:
     if _body_start(text.split("\n")) is None:
         return [1]   # metadata block never closes
-    bad = []
+    i = _needs_blank_after_metadata(text.split("\n"))
+    bad = [i + 1] if i is not None else []   # body glued to the metadata block
     for i, line, in_code in _body_lines(text):
         if not in_code and _has_issue(_INLINE_CODE_RE.sub("", line)):
             bad.append(i + 1)
