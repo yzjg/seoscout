@@ -261,7 +261,7 @@ class Config:
     GENERATE_CONCURRENT_LIMIT = 10
     # English article body must have at least this many words: a shorter Gemini web answer goes to the
     # fallback provider, a shorter final draft is rewritten (0 = no length check)
-    GENERATE_MIN_WORDS = 1400
+    GENERATE_MIN_WORDS = 1200   # 12-17 用户定：1400→1200（Gemini 网页多写到 1200～1390 词，Grok 额度用完、豆包验证码后几乎全被拒）
 
     # ============================================================
     # Translate concurrency
@@ -537,7 +537,7 @@ class Config:
         # Generate concurrency
         cls.GENERATE_BATCH_SIZE = int(os.getenv("GENERATE_BATCH_SIZE", "100"))
         cls.GENERATE_CONCURRENT_LIMIT = int(os.getenv("GENERATE_CONCURRENT_LIMIT", "10"))
-        cls.GENERATE_MIN_WORDS = int(os.getenv("GENERATE_MIN_WORDS", "1400"))
+        cls.GENERATE_MIN_WORDS = int(os.getenv("GENERATE_MIN_WORDS", "1200"))
 
         # Translate concurrency
         cls.TRANSLATE_BATCH_SIZE = int(os.getenv("TRANSLATE_BATCH_SIZE", "10"))
