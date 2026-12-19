@@ -419,8 +419,10 @@ class Config:
         # 额度用完 / 未登录 / 人机验证（_gemini_off）仍然本轮停用 Gemini
         cls.GEMINI_SEARCH_ATTEMPTS = int(os.getenv("GEMINI_SEARCH_ATTEMPTS", "1"))
         cls.GEMINI_SEARCH_ROUNDS = int(os.getenv("GEMINI_SEARCH_ROUNDS", "3"))
-        # 网页正文先让 Gemini 网页端转 markdown，拒答/太短再走原来的 Fandom API / Jina
+        # GEMINI_WEB_READ：网页正文可让 Gemini 网页端转 markdown（先后顺序见 GEMINI_READ_FIRST）
         cls.GEMINI_WEB_READ = os.getenv("GEMINI_WEB_READ", "true").lower() == "true"
+        # false（默认）= 免费快速的本地读取等都拿不到正文再问 Gemini；true = 先问 Gemini（12-19 前的行为，每页约 1 分钟）
+        cls.GEMINI_READ_FIRST = os.getenv("GEMINI_READ_FIRST", "false").lower() == "true"
         cls.GEMINI_READ_MAX_WAIT = int(os.getenv("GEMINI_READ_MAX_WAIT", "400"))
         cls.GEMINI_READ_MIN_CHARS = int(os.getenv("GEMINI_READ_MIN_CHARS", "500"))
         cls.YUANBAO_WEB_GENERATE = os.getenv("YUANBAO_WEB_GENERATE", "false").lower() == "true"

@@ -570,7 +570,8 @@ class Web:
         """
         print(f"\n📥 Web 提取: {len(items)} 个页面")
         if self.config.GEMINI_WEB_READ:
-            print(f"   先用 Gemini 网页端转 markdown（CDP {self.config.GEMINI_WEB_CDP_PORT}），失败再用 Fandom API / Jina")
+            print(f"   先用 Gemini 网页端转 markdown（CDP {self.config.GEMINI_WEB_CDP_PORT}），失败再用 Fandom API / Jina" if self.config.GEMINI_READ_FIRST
+                  else f"   先用本地读取 / 浏览器渲染 / Fandom API / Jina，都拿不到再问 Gemini 网页端（CDP {self.config.GEMINI_WEB_CDP_PORT}）")
 
         # 创建信号量和速率限制器
         semaphore = asyncio.Semaphore(self.config.JINA_CONCURRENCY)
@@ -600,22 +601,41 @@ class Web:
         Returns:
             (item, content) 元组
         """
+        # 12-19：Gemini 网页端读一页平均约 58 秒（失败约 260 秒），本地直抓约 4 秒、抽样 26/30 能读到正文，
+        # 所以默认先走本地读取 / 浏览器渲染 / Fandom API / Jina，都拿不到再问 Gemini；GEMINI_READ_FIRST=true 恢复 Gemini 优先
+        gem = self.config.GEMINI_WEB_READ
+        gem_first = gem and self.config.GEMINI_READ_FIRST
+        if gem_first:
+            got = await self._read_gemini_cached(item)
+            if got:
+                return got
+        item_, content = await self._extract_chain(item, semaphore, rate_limiter)
+        if content or not gem or gem_first:
+            return (item_, content)
+        return await self._read_gemini_cached(item, check_cache=False) or (item_, content)
+
+    async def _read_gemini_cached(self, item: WebItem, check_cache: bool = True):
+        """先查缓存，再让 Gemini 网页端转 markdown；成功返回 (item, content)，失败返回 None"""
         url_hash = get_url_hash(item.url)
-        if self.config.GEMINI_WEB_READ:
+        if check_cache:
             cache_data = load_cache(url_hash, "web", title=item.title)
             if cache_data and cache_data.get("content") and not source_problem(cache_data["content"]):
                 print(f"  💾 缓存命中: {item.title[:50]}...")
                 _read_rec(item, "cache", True, 0, chars=len(cache_data["content"]),
                                     cached_from=cache_data.get("extractor") or "jina/fandom-api（旧缓存未记）")
                 return (item, cache_data["content"])
-            content = await self._read_gemini(item)
-            if content and not source_problem(content):
-                cleaned_content = self.cleaner.clean(content)
-                save_cache(url_hash, "web", {"title": item.title, "url": item.url, "domain": item.domain,
-                                             "content": cleaned_content, "source_type": "web",
-                                             "extractor": "gemini-web"}, title=item.title)
-                return (item, cleaned_content)
+        content = await self._read_gemini(item)
+        if content and not source_problem(content):
+            cleaned_content = self.cleaner.clean(content)
+            save_cache(url_hash, "web", {"title": item.title, "url": item.url, "domain": item.domain,
+                                         "content": cleaned_content, "source_type": "web",
+                                         "extractor": "gemini-web"}, title=item.title)
+            return (item, cleaned_content)
+        return None
 
+    async def _extract_chain(self, item: WebItem, semaphore, rate_limiter) -> Tuple[WebItem, str]:
+        """缓存 → 本地读取 → 浏览器渲染 → Fandom API / Jina"""
+        url_hash = get_url_hash(item.url)
         async with semaphore:
             # 1. 检查缓存
             url_hash = get_url_hash(item.url)
