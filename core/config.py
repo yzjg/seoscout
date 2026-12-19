@@ -414,6 +414,8 @@ class Config:
         cls.GEMINI_SEARCH_MAX_LINKS = int(os.getenv("GEMINI_SEARCH_MAX_LINKS", "20"))
         cls.GEMINI_SEARCH_MAX_WAIT = int(os.getenv("GEMINI_SEARCH_MAX_WAIT", "300"))
         cls.GEMINI_SEARCH_TIMEOUT = int(os.getenv("GEMINI_SEARCH_TIMEOUT", "1200"))
+        # 每个关键词的 Gemini 搜索总预算（秒，含所有轮次）；用完就交给 Serper。0 = 不限（12-19 前的行为）
+        cls.GEMINI_SEARCH_BUDGET = int(os.getenv("GEMINI_SEARCH_BUDGET", "600"))
         # Gemini 搜索：每个关键词最多问 GEMINI_SEARCH_ROUNDS（3）次（每次 query.py 内部只试 1 次，超时/出错/链接太少
         # 都算一次），3 次都不行这个词就用 Serper；下一个关键词照常先问 Gemini（GEMINI_SEARCH_MAX_CONSEC_FAILS=0 不熔断）。
         # 额度用完 / 未登录 / 人机验证（_gemini_off）仍然本轮停用 Gemini

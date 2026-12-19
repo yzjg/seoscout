@@ -113,11 +113,13 @@ def _gemini_log(kind: str, name: str):
     return log_dir / (re.sub(r"[^\w.-]+", "_", name)[:120] + ".log")
 
 
-async def _ask_gemini(prompt: str, extract: str, max_wait: int, log_file, rnd: int, attempts: int = 0):
+async def _ask_gemini(prompt: str, extract: str, max_wait: int, log_file, rnd: int, attempts: int = 0,
+                      timeout: float = 0):
     """跑一次 gemini-browser/query.py（9222 上开自己的新 tab，tab 按 targetId 绑定到这个进程，
     出错换新 tab 退避重试 GEMINI_WEB_ATTEMPTS 次）。返回 (result_dict, "") 或 (None, 失败原因)。"""
     import json
     cfg = Config
+    timeout = timeout or cfg.GEMINI_SEARCH_TIMEOUT
     payload = {"question": prompt, "cdp_port": cfg.GEMINI_WEB_CDP_PORT, "attempts": attempts or cfg.GEMINI_WEB_ATTEMPTS,
                "extract": extract, "max_wait": max_wait}
     if cfg.GEMINI_MODEL:
@@ -128,12 +130,12 @@ async def _ask_gemini(prompt: str, extract: str, max_wait: int, log_file, rnd: i
             cfg.GEMINI_PYTHON, cfg.GEMINI_QUERY_SCRIPT,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         out, err = await asyncio.wait_for(proc.communicate(json.dumps(payload).encode()),
-                                          timeout=cfg.GEMINI_SEARCH_TIMEOUT)
+                                          timeout=timeout)
     except asyncio.TimeoutError:
         if proc and proc.returncode is None:
             proc.kill()
             await proc.wait()
-        return None, f"超时 {cfg.GEMINI_SEARCH_TIMEOUT}s"
+        return None, f"超时 {timeout:.0f}s"
     except Exception as e:
         return None, f"启动失败 {e}"
     with open(log_file, "ab") as fh:
@@ -448,8 +450,15 @@ class Web:
                 if Web._gemini_off or Web._search_off:
                     reason = Web._gemini_off or Web._search_off
                     break
+                # 每个关键词总共最多花 GEMINI_SEARCH_BUDGET 秒（12-19：成功的 2785 次里只有 3.4% 超过 600 秒，
+                # 失败的词以前 3 轮能耗 15～30 分钟）；剩余不到 60 秒就不再开新一轮，直接交给 Serper
+                left = cfg.GEMINI_SEARCH_BUDGET - t.s if cfg.GEMINI_SEARCH_BUDGET > 0 else cfg.GEMINI_SEARCH_TIMEOUT
+                if left < 60:
+                    reason = f"{reason}；已用 {t.s:.0f}s，超过每词预算 {cfg.GEMINI_SEARCH_BUDGET}s" if reason else f"超过每词预算 {cfg.GEMINI_SEARCH_BUDGET}s"
+                    break
                 result, reason = await _ask_gemini(prompt, "links", cfg.GEMINI_SEARCH_MAX_WAIT, log_file, rnd,
-                                                   cfg.GEMINI_SEARCH_ATTEMPTS)
+                                                   cfg.GEMINI_SEARCH_ATTEMPTS,
+                                                   timeout=min(cfg.GEMINI_SEARCH_TIMEOUT, left))
                 if result is None:
                     if reason.startswith(USAGE_LIMIT):
                         self._disable_gemini(reason)
