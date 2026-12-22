@@ -483,7 +483,10 @@ class LLMClient:
     async def _generate_api(self, session: aiohttp.ClientSession, prompt: str,
                             meta: Optional[Dict], label: str, extra: Optional[Dict] = None) -> Optional[str]:
         """extra: more request fields, e.g. {"thinking": {"type": "disabled"}} (reasoning models such as
-        spark-x2.6 otherwise can spend all of max_tokens on reasoning and return empty content)."""
+        spark-x2.6 otherwise can spend all of max_tokens on reasoning and return empty content).
+        LLM_DISABLE_THINKING (default true) adds thinking: disabled to every API request (writing, translating)."""
+        if Config.LLM_DISABLE_THINKING:
+            extra = {"thinking": {"type": "disabled"}, **(extra or {})}
         for attempt in range(self.retry_attempts):
             try:
                 async with session.post(

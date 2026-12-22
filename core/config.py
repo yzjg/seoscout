@@ -248,7 +248,10 @@ class Config:
     LLM_TIMEOUT = 300
     LLM_RETRY_ATTEMPTS = 2
     LLM_RETRY_DELAY = 5
-    # api = OpenAI-compatible HTTP API (LLM_API_*); claude_cli = `claude -p` on the
+    # API 请求带 thinking: disabled（星火 spark-x2.6 这类先推理的模型）：资料一大，推理加写作超过 LLM_TIMEOUT，
+    # 12-22 Underkeep 写文章 10 篇里 9 篇两次超时。接口不认 thinking 字段时设 false
+    LLM_DISABLE_THINKING = True
+    # api =OpenAI-compatible HTTP API (LLM_API_*); claude_cli = `claude -p` on the
     # Claude Code subscription (no API key; temperature / max_tokens are not applied)
     LLM_PROVIDER = "api"
     CLAUDE_CLI_BIN = "claude"
@@ -531,6 +534,7 @@ class Config:
         cls.LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "24576"))
         cls.LLM_TIMEOUT = int(os.getenv("LLM_TIMEOUT", "300"))
         cls.LLM_RETRY_ATTEMPTS = int(os.getenv("LLM_RETRY_ATTEMPTS", "2"))
+        cls.LLM_DISABLE_THINKING = os.getenv("LLM_DISABLE_THINKING", "true").strip().lower() not in ("0", "false", "no", "off")
         cls.LLM_RETRY_DELAY = int(os.getenv("LLM_RETRY_DELAY", "5"))
         cls.LLM_PROVIDER = os.getenv("LLM_PROVIDER", "api").strip().lower()
         if cls.LLM_PROVIDER not in ("api", "claude_cli"):
