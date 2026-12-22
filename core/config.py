@@ -108,6 +108,9 @@ class Config:
     GEMINI_ATTEMPTS = 2
     GEMINI_TIMEOUT = 900
     GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS = 3  # 字幕转写连续失败这么多次就本轮停用 Gemini，后面的视频直接走字幕接口
+    # 同时转写几个视频（各开自己的 tab；输入/提交由 query.py 跨进程文件锁串行，等回答并行）。
+    # 12-22 以前写死 1（整次调用一把锁），一站 30～50 个视频要排 70～116 分钟；1 = 恢复旧的串行
+    GEMINI_TRANSCRIPT_CONCURRENCY = 2
     GEMINI_SEARCH_MAX_CONSEC_FAILS = 0      # 网页搜索 Gemini 连续失败这么多个关键词就本轮停用；0 = 不停用，每个关键词都照常先问 Gemini
     # 写文章 / 翻译走 Gemini 网页（常驻 Chrome 9222，与 YouTube 转写用的 GEMINI_CDP_PORT 分开），失败再用 LLM_PROVIDER 兜底
     GEMINI_WEB_CDP_PORT = 9222
@@ -387,6 +390,7 @@ class Config:
         cls.GEMINI_ATTEMPTS = int(os.getenv("GEMINI_ATTEMPTS", "2"))
         cls.GEMINI_TIMEOUT = int(os.getenv("GEMINI_TIMEOUT", "900"))
         cls.GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS = int(os.getenv("GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS", "3"))
+        cls.GEMINI_TRANSCRIPT_CONCURRENCY = max(1, int(os.getenv("GEMINI_TRANSCRIPT_CONCURRENCY", "2")))
         cls.GEMINI_SEARCH_MAX_CONSEC_FAILS = int(os.getenv("GEMINI_SEARCH_MAX_CONSEC_FAILS", "0"))
         cls.GEMINI_WEB_GENERATE = os.getenv("GEMINI_WEB_GENERATE", "false").lower() == "true"
         cls.GEMINI_WEB_TRANSLATE = os.getenv("GEMINI_WEB_TRANSLATE", "false").lower() == "true"

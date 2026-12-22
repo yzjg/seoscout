@@ -26,7 +26,7 @@ from . import yt_proxy
 class YouTube:
     """YouTube 搜索和提取（支持并行）"""
 
-    _gemini_lock = None
+    _gemini_sem = None  # 转写并发名额（GEMINI_TRANSCRIPT_CONCURRENCY），第一次转写时按配置创建
     _gemini_fails = 0  # Gemini 转写连续失败次数（成功清零），到 GEMINI_TRANSCRIPT_MAX_CONSEC_FAILS 就设 _gemini_off
     _gemini_off = ""   # 非空后本进程剩下的视频不再问 Gemini，直接走字幕接口
     # 字幕接口熔断，"list"=查有没有字幕、"fetch"=取字幕正文，分开算（实测 list 常常能通而 fetch 被封）
@@ -521,7 +521,8 @@ class YouTube:
         """
         调 gemini-browser/query.py 让 Gemini 网页转写视频（失败返回空串，由调用方回退）
 
-        同一个 Chrome 只能串行操作 Gemini 页面，所有视频共用一把锁。
+        最多 GEMINI_TRANSCRIPT_CONCURRENCY 个视频同时转写：query.py 每次开自己的 tab（按 targetId 认领），
+        只有"开页→输入→提交"用跨进程文件锁串行，等回答各自并行。设 1 = 旧的整次串行。
 
         Args:
             item: YouTubeItem 对象
@@ -539,8 +540,8 @@ class YouTube:
             print(f"    ⚠️ Gemini 脚本不存在: {script}，改用原字幕接口")
             return ""
 
-        if YouTube._gemini_lock is None:
-            YouTube._gemini_lock = asyncio.Lock()
+        if YouTube._gemini_sem is None:
+            YouTube._gemini_sem = asyncio.Semaphore(max(1, self.config.GEMINI_TRANSCRIPT_CONCURRENCY))
 
         payload = {
             "youtube_url": f"https://www.youtube.com/watch?v={item.video_id}",
@@ -552,7 +553,7 @@ class YouTube:
         if item.duration_seconds:
             payload["duration_seconds"] = int(item.duration_seconds)
 
-        async with YouTube._gemini_lock:
+        async with YouTube._gemini_sem:
             if YouTube._gemini_off:  # 排队期间已熔断
                 item._gemini_reason = YouTube._gemini_off
                 return ""
