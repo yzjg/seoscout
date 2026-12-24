@@ -112,7 +112,34 @@ def _needs_blank_after_metadata(lines: list) -> int:
     return None
 
 
+# 12-24 galacticgames.shop: the model wrote `date: " "2026-12-24"",` (template line is `date: "{current_date}",`),
+# acorn fails on it and the CI build breaks. Rewrite a metadata date line that holds one YYYY-MM-DD but is
+# not a clean string literal.
+_DATE_LINE_RE = re.compile(r'^([ \t]*date:[ \t]*)(.*?)(,?)[ \t]*$')
+_CLEAN_DATE_RE = re.compile(r'"\d{4}-\d{2}-\d{2}"')
+_ISO_DATE_RE = re.compile(r'\d{4}-\d{2}-\d{2}')
+
+
+def _bad_date_line(lines: list):
+    """(index, fixed line) of a malformed `date:` line inside the metadata block, else None."""
+    end = _body_start(lines)
+    if not end:
+        return None
+    for i in range(end):
+        m = _DATE_LINE_RE.match(lines[i])
+        if m and not _CLEAN_DATE_RE.fullmatch(m.group(2)):
+            d = _ISO_DATE_RE.findall(m.group(2))
+            if len(d) == 1:
+                return i, f'{m.group(1)}"{d[0]}",'
+    return None
+
+
 def escape_mdx_body(text: str) -> str:
+    lines = text.split("\n")
+    fix = _bad_date_line(lines)
+    if fix:
+        lines[fix[0]] = fix[1]
+        text = "\n".join(lines)
     lines = []
     for _, line, in_code in _body_lines(text):
         lines.append(line if in_code else _map_outside_inline_code(line, _escape_segment))
@@ -127,6 +154,9 @@ def find_mdx_issues(text: str) -> list:
         return [1]   # metadata block never closes
     i = _needs_blank_after_metadata(text.split("\n"))
     bad = [i + 1] if i is not None else []   # body glued to the metadata block
+    fix = _bad_date_line(text.split("\n"))
+    if fix:
+        bad.append(fix[0] + 1)   # malformed date line in the metadata block
     for i, line, in_code in _body_lines(text):
         if not in_code and _has_issue(_INLINE_CODE_RE.sub("", line)):
             bad.append(i + 1)
