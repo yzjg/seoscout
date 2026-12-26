@@ -139,6 +139,13 @@ def mdx_shape_error(text: str, min_body: int = 500, min_words: int = 0, gibberis
                if not re.search(rf"^\s*{k}\s*:", m.group(1), re.M)]
     if missing:
         return f"metadata missing {missing}"
+    # 12-25 dicechess dice-roller: `title: "…"` with no trailing comma broke the site's MDX build
+    # (acorn cannot parse the export) and took the whole site down; 0 of 48,463 other articles have this
+    rows = [s.strip() for s in m.group(1).split("\n") if s.strip()]
+    nocomma = [s.split(":")[0] for s in rows[:-1]
+               if re.match(r"[A-Za-z_]+\s*:", s) and not s.endswith((",", "[", "{"))]
+    if nocomma:
+        return f"metadata line(s) {nocomma} missing the trailing comma (the export will not parse)"
     body = text[m.end():]
     if len(body.strip()) < min_body:
         return f"body too short ({len(body.strip())} chars)"
