@@ -100,9 +100,38 @@ def english_paragraphs(text: str) -> Tuple[int, int]:
     return english, total
 
 
-def mdx_shape_error(text: str, min_body: int = 500, min_words: int = 0) -> str:
+def gibberish_error(text: str) -> str:
+    """Word-salad check for an English article body. '' = OK.
+    12-25 cozygamerestoration review came back as broken fragments ("Considers what the studio itself;",
+    "and... we view.") plus an unclosed ``` and was only caught later by game-refactor Part 7.
+    Calibrated on 14,086 English articles: a prose line of ≤3 words is rare (≤19% of lines in
+    every normal article); the 2 articles over 20% were both word salad."""
+    body = _body(text)
+    if body.count("```") % 2:
+        return "unbalanced ``` code fence (an opened code block is never closed)"
+    prose, fenced = [], False
+    for line in body.split("\n"):
+        s = line.strip()
+        if s.startswith("```"):
+            fenced = not fenced
+            continue
+        # headings, tables, lists, quotes, HTML/escaped HTML, images and links are not prose lines
+        if fenced or not s or s.startswith(("#", "|", "-", "*", "+", ">", "<", "!", "[", "\\<")) \
+                or re.match(r"\d+[.)]\s", s):
+            continue
+        prose.append(s)
+    frags = [s for s in prose if len(re.findall(r"[A-Za-z0-9À-ÿ']+", s)) <= 3]
+    if len(frags) >= 8 and len(frags) / len(prose) >= 0.2:
+        sample = " / ".join(f[:40] for f in frags[:3])
+        return (f"reads as broken word salad: {len(frags)} of {len(prose)} prose lines are 1-3 word "
+                f"fragments (e.g. {sample}); write full, grammatical sentences")
+    return ""
+
+
+def mdx_shape_error(text: str, min_body: int = 500, min_words: int = 0, gibberish: bool = False) -> str:
     """Strict shape check for one MDX article (same rules as code_before's format check). '' = OK.
-    min_words > 0 also requires that many body words (GENERATE_MIN_WORDS for English articles)."""
+    min_words > 0 also requires that many body words (GENERATE_MIN_WORDS for English articles);
+    gibberish=True also runs gibberish_error (English generate only; translations are not checked)."""
     m = re.match(r"export const metadata = \{(.*?)\n\}\s*\n", text or "", re.S)
     if not m:
         return "does not start with a complete `export const metadata = { … }`"
@@ -122,6 +151,8 @@ def mdx_shape_error(text: str, min_body: int = 500, min_words: int = 0) -> str:
     comps = sorted(set(re.findall(r"<([A-Z][A-Za-z0-9]*)", body)))
     if comps:  # code_before's format check rejects any JSX component (Gemini web adds <Carousel>/<Image>/<Step>)
         return f"uses components {comps}"
+    if gibberish:
+        return gibberish_error(text)
     return ""
 
 

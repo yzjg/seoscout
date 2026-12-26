@@ -76,7 +76,7 @@ def validate_markdown(content: str, min_words: int = 0) -> tuple:
     Returns (is_valid, error_msg); a failure goes to the repair round instead of being saved."""
     if not content or not content.strip():
         return False, "Empty content"
-    err = mdx_shape_error(content, min_words=min_words)
+    err = mdx_shape_error(content, min_words=min_words, gibberish=True)
     return (not err), err
 
 
@@ -246,8 +246,8 @@ async def run_generate(
     # LLM_PROVIDER 合规拒答的那篇再问 Gemini 网页（12-25 用户要求，不再去词）
     client = LLMClient(web=web, refusal_fallback=refusal)
     min_words = Config.GENERATE_MIN_WORDS
-    # Web answers (Yuanbao / Doubao / Gemini / Kimi / DeepSeek / Grok) must pass this (shape + word floor), else the next one in the order
-    web_check = lambda c: mdx_shape_error(clean_llm_output(c), min_words=min_words)
+    # Web answers (Yuanbao / Doubao / Gemini / Kimi / DeepSeek / Grok) must pass this (shape + word floor + word-salad check), else the next one in the order
+    web_check = lambda c: mdx_shape_error(clean_llm_output(c), min_words=min_words, gibberish=True)
     prompt_of = {meta['output_path']: prompt for prompt, meta in prompts}
     results = await client.generate_batch(prompts, validator=web_check)
 
