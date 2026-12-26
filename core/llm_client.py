@@ -190,8 +190,14 @@ class WebChannel:
 class LLMClient:
     """Async LLM API client with retry, stats, and batch support."""
 
-    def __init__(self, cli_model: str = "", cli_effort: str = "", web: List[Dict] = None):
+    def __init__(self, cli_model: str = "", cli_effort: str = "", web: List[Dict] = None,
+                 refusal_fallback: Optional[Dict] = None):
         self.provider = Config.LLM_PROVIDER
+        # API 合规拒答（Config.LLM_REFUSAL_MARKERS）时改问的网页模型 spec（Config.refusal_fallback('generate')）；
+        # 第一次拒答才建 WebChannel（建时会探 CDP），没拒答的轮次不碰浏览器
+        self.refusal_spec = refusal_fallback
+        self.refusal_web = None
+        self.refused = 0
         # Web-page models tried first, in this order (Config.web_channels('generate' | 'translate')),
         # then self.provider as the last fallback.
         self.web = [WebChannel(spec) for spec in (web or [])]
@@ -275,7 +281,31 @@ class LLMClient:
                 meta['source'] = self.provider
             if self.provider == "claude_cli":
                 return await self._generate_cli(prompt, meta, label)
-            return await self._generate_api(session, prompt, meta, label)
+            refusal = {}
+            content = await self._generate_api(session, prompt, meta, label, refusal=refusal)
+            if content is None and refusal.get('refused') and self.refusal_spec:
+                content = await self._refusal_retry(prompt, meta, label, validator)
+            return content
+
+    async def _refusal_retry(self, prompt: str, meta: Optional[Dict], label: str, validator=None) -> Optional[str]:
+        """The API refused this prompt on content grounds: ask the refusal-fallback web model once (its own
+        query.py retries apply). Returns its checked answer, or None (the article then stays missing)."""
+        if self.refusal_web is None:
+            self.refusal_web = WebChannel(self.refusal_spec)
+        ch = self.refusal_web
+        if ch.disabled:
+            print(f"  ⛔ {self.provider} refused and {ch.title} is off ({ch.disabled}): {label}")
+            return None
+        print(f"  ↩️  {self.provider} refused (content policy) → retrying with {ch.title}: {label}")
+        content = await self._try_web(ch, prompt, label, validator)
+        if content is None:
+            return None
+        # API 那次已记作失败；网页补上了，改记成功
+        self.stats['failed_requests'] = max(0, self.stats['failed_requests'] - 1)
+        self.stats['successful_requests'] += 1
+        if meta is not None:
+            meta['source'] = ch.title
+        return content
 
     @staticmethod
     def _label(meta: Optional[Dict]) -> str:
@@ -481,7 +511,8 @@ class LLMClient:
             return False
 
     async def _generate_api(self, session: aiohttp.ClientSession, prompt: str,
-                            meta: Optional[Dict], label: str, extra: Optional[Dict] = None) -> Optional[str]:
+                            meta: Optional[Dict], label: str, extra: Optional[Dict] = None,
+                            refusal: Optional[Dict] = None) -> Optional[str]:
         """extra: more request fields, e.g. {"thinking": {"type": "disabled"}} (reasoning models such as
         spark-x2.6 otherwise can spend all of max_tokens on reasoning and return empty content).
         LLM_DISABLE_THINKING (default true) adds thinking: disabled to every API request (writing, translating)."""
@@ -533,6 +564,13 @@ class LLMClient:
                     else:
                         err = await resp.text()
                         print(f"  ❌ API {resp.status} for {label}: {err[:300]}")
+                        # 合规拒答：同一份提示词重试只会再被拒，直接返回，让调用方换模型
+                        if resp.status == 400 and any(m in err.replace(" ", "") for m in Config.LLM_REFUSAL_MARKERS):
+                            self.refused += 1
+                            if refusal is not None:
+                                refusal['refused'] = True
+                            self.stats['failed_requests'] += 1
+                            return None
                         if attempt < self.retry_attempts - 1:
                             await asyncio.sleep(self.retry_delay * (attempt + 1))
                             continue

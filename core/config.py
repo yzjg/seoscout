@@ -134,6 +134,8 @@ class Config:
     GEMINI_WEB_MAX_WAIT = 600        # 单次等回答秒数
     GEMINI_WEB_TIMEOUT = 2400        # 整个 query.py 子进程的硬超时
     GEMINI_WEB_MAX_CONSEC_FAILS = 4  # 连续失败这么多次就本轮停用网页，全部走兜底
+    GEMINI_WEB_REFUSAL_FALLBACK = True   # 写文章 API 合规拒答时改问 Gemini 网页（12-25 用户要求）
+    LLM_REFUSAL_MARKERS = ('"code":10013',)
     # 元宝网页（yuanbao-browser/query.py，常驻 Chrome 9222 上已登录的 https://yuanbao.tencent.com/chat，用页面当前默认模型）
     YUANBAO_WEB_GENERATE = False
     YUANBAO_WEB_TRANSLATE = False
@@ -402,6 +404,10 @@ class Config:
         cls.GEMINI_WEB_MAX_WAIT = int(os.getenv("GEMINI_WEB_MAX_WAIT", "600"))
         cls.GEMINI_WEB_TIMEOUT = int(os.getenv("GEMINI_WEB_TIMEOUT", "2400"))
         cls.GEMINI_WEB_MAX_CONSEC_FAILS = int(os.getenv("GEMINI_WEB_MAX_CONSEC_FAILS", "4"))
+        # 写文章 API 合规拒答（响应里含 LLM_REFUSAL_MARKERS 任一项，星火是 code 10013）→ 不再重试 API，改问 Gemini 网页
+        cls.GEMINI_WEB_REFUSAL_FALLBACK = os.getenv("GEMINI_WEB_REFUSAL_FALLBACK", "true").lower() == "true"
+        cls.LLM_REFUSAL_MARKERS = tuple(m.strip() for m in os.getenv(
+            "LLM_REFUSAL_MARKERS", '"code":10013').split("|") if m.strip())
         # Web 搜索顺序：Google 直搜（GOOGLE_SEARCH_CDP_PORT 上的 Chrome 打开 google.com/search 抽结果链接，
         # 排除 BLOCKED_DOMAINS 里的视频平台等）→ Gemini 网页端 → Serper；前一种拿不到足够链接再用下一种
         cls.GOOGLE_WEB_SEARCH = os.getenv("GOOGLE_WEB_SEARCH", "true").lower() == "true"
@@ -565,6 +571,26 @@ class Config:
         cls._initialized = True
 
     @classmethod
+    def gemini_web_spec(cls) -> dict:
+        """Gemini web (gemini-browser/query.py) as a WebChannel spec."""
+        return {
+            "name": "gemini", "title": "Gemini web", "script": cls.GEMINI_QUERY_SCRIPT,
+            "port": cls.GEMINI_WEB_CDP_PORT, "concurrency": cls.GEMINI_WEB_CONCURRENCY,
+            "attempts": cls.GEMINI_WEB_ATTEMPTS, "max_wait": cls.GEMINI_WEB_MAX_WAIT,
+            "timeout": cls.GEMINI_WEB_TIMEOUT, "max_consec_fails": cls.GEMINI_WEB_MAX_CONSEC_FAILS,
+            "payload": {"model": cls.GEMINI_MODEL} if cls.GEMINI_MODEL else {},
+        }
+
+    @classmethod
+    def refusal_fallback(cls, step: str):
+        """Web channel to ask when the API refuses on content grounds (星火 400 code 10013 合规拒答), or None.
+        12-25 用户要求：写文章被拒答时自动改用 Gemini 网页重写这一篇，不再去词。只用于 generate；
+        Gemini 已经在 web_channels 里时（GEMINI_WEB_GENERATE=true）不重复问。"""
+        if step != "generate" or not cls.GEMINI_WEB_REFUSAL_FALLBACK or cls.GEMINI_WEB_GENERATE:
+            return None
+        return cls.gemini_web_spec()
+
+    @classmethod
     def web_channels(cls, step: str) -> list:
         """Web-page models to try before LLM_PROVIDER, in order, for step 'generate' or 'translate':
         generate: DeepSeek web → Yuanbao web → Doubao web → Gemini web → Kimi web → Grok web (→ Arena web if switched on);
@@ -604,13 +630,7 @@ class Config:
             })
         gemini = None
         if getattr(cls, f"GEMINI_WEB_{on}"):
-            gemini = {
-                "name": "gemini", "title": "Gemini web", "script": cls.GEMINI_QUERY_SCRIPT,
-                "port": cls.GEMINI_WEB_CDP_PORT, "concurrency": cls.GEMINI_WEB_CONCURRENCY,
-                "attempts": cls.GEMINI_WEB_ATTEMPTS, "max_wait": cls.GEMINI_WEB_MAX_WAIT,
-                "timeout": cls.GEMINI_WEB_TIMEOUT, "max_consec_fails": cls.GEMINI_WEB_MAX_CONSEC_FAILS,
-                "payload": {"model": cls.GEMINI_MODEL} if cls.GEMINI_MODEL else {},
-            }
+            gemini = cls.gemini_web_spec()
             # 写文章 Gemini 排在元宝、豆包之后；翻译仍按原顺序放最后（Grok → Gemini）
             if step == "generate":
                 channels.append(gemini)

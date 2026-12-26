@@ -238,10 +238,13 @@ async def run_generate(
     print(f"     Batch size: {Config.GENERATE_BATCH_SIZE}")
     print(f"     Model: {Config.llm_label()}")
     web = Config.web_channels('generate')
-    print(f"     Order: {' → '.join([ch['title'] for ch in web] + [Config.LLM_PROVIDER])}\n")
+    refusal = Config.refusal_fallback('generate')
+    print(f"     Order: {' → '.join([ch['title'] for ch in web] + [Config.LLM_PROVIDER])}"
+          + (f"（{Config.LLM_PROVIDER} 合规拒答 → {refusal['title']}）" if refusal else "") + "\n")
 
-    # Generate: DeepSeek web → Yuanbao web → Doubao web → Gemini web → Kimi web → Grok web → LLM_PROVIDER
-    client = LLMClient(web=web)
+    # Generate: DeepSeek web → Yuanbao web → Doubao web → Gemini web → Kimi web → Grok web → LLM_PROVIDER；
+    # LLM_PROVIDER 合规拒答的那篇再问 Gemini 网页（12-25 用户要求，不再去词）
+    client = LLMClient(web=web, refusal_fallback=refusal)
     min_words = Config.GENERATE_MIN_WORDS
     # Web answers (Yuanbao / Doubao / Gemini / Kimi / DeepSeek / Grok) must pass this (shape + word floor), else the next one in the order
     web_check = lambda c: mdx_shape_error(clean_llm_output(c), min_words=min_words)
