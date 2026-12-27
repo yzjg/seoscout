@@ -185,6 +185,10 @@ def _cdp_alive(port: int) -> bool:
         return False
 
 
+# Account every `claude -p` starts from when the caller named none (user rule 12-26: acc2 quota first)
+DEFAULT_CLAUDE_ACCOUNT_PREFER = os.getenv("CLAUDE_DEFAULT_ACCOUNT_PREFER", "acc2")
+
+
 def _pool(*args: str, stdin: str = "") -> str:
     """Run account-pool.sh <args>; return stdout ('' on failure or when the pool script is missing)."""
     if not os.path.isfile(ACCOUNT_POOL_SH):
@@ -244,15 +248,17 @@ class LLMClient:
         self.cli_effort = cli_effort
         self.semaphore = asyncio.Semaphore(max(1, Config.GENERATE_CONCURRENT_LIMIT))
         self.usage_limit_error = None
-        # Account used by `claude -p`; '' = default ~/.claude (acc1). Starts from the inherited env.
+        # Account used by `claude -p`; '' = default ~/.claude (acc1). Falls back to the inherited env.
         self.cli_config_dir = os.environ.get("CLAUDE_CONFIG_DIR", "")
-        # A preferred account was named (website-create --ACCOUNT → CLAUDE_ACCOUNT_PREFER): start from the
-        # pool's pick, which puts it first and skips it while limited / logged out
-        if not self.cli_config_dir and os.environ.get("CLAUDE_ACCOUNT_PREFER", "").strip():
-            picked = _pool("pick")
-            if "\t" in picked:
-                d = picked.split("\t", 1)[1].rstrip("/")
-                self.cli_config_dir = "" if d == os.path.expanduser("~/.claude") else d
+        # 12-26 user rule: every `claude -p` uses acc2's quota first. With no preferred account named
+        # (website-create --ACCOUNT → CLAUDE_ACCOUNT_PREFER) the preference is acc2, and the start account always
+        # comes from the pool's pick (preferred first, skipped while limited / logged out), not the inherited env.
+        if not os.environ.get("CLAUDE_ACCOUNT_PREFER", "").strip():
+            os.environ["CLAUDE_ACCOUNT_PREFER"] = DEFAULT_CLAUDE_ACCOUNT_PREFER
+        picked = _pool("pick")
+        if "\t" in picked:
+            d = picked.split("\t", 1)[1].rstrip("/")
+            self.cli_config_dir = "" if d == os.path.expanduser("~/.claude") else d
         self.switch_lock = asyncio.Lock()
 
         self.api_key = Config.LLM_API_KEY
