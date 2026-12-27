@@ -175,12 +175,18 @@ def main():
             "--output-dir", "-o",
             help="Project directory for all output (default: OUTPUT_DIR/<project> from .env)"
         )
+        sub.add_argument(
+            "--claude-account", default=os.environ.get("CLAUDE_ACCOUNT_PREFER") or "acc2", metavar="ACC[,ACC]",
+            help="claude -p account order (account-pool names, comma-separated, e.g. acc2 or acc1,acc2); a limited/disabled "
+                 "account falls through to the pool's next one. Default: $CLAUDE_ACCOUNT_PREFER, else acc2"
+        )
 
     args = parser.parse_args()
 
     if not args.command:
         parser.print_help()
         sys.exit(0)
+    os.environ["CLAUDE_ACCOUNT_PREFER"] = args.claude_account  # read by LLMClient / claude-p.sh account picking
 
     if args.output_dir:
         from .core.config import Config
